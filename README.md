@@ -1,0 +1,162 @@
+# Reptile monitor
+
+Turns fixed-camera enclosure video into checkable behavior and space-use numbers. Step 1 finds each animal and the heat lamps with a pretrained Grounding DINO model, step 2 tracks them with SAM 2, step 3 measures states, zones and heat maps with plain Python. A person confirms every animal. Nothing is trained, and video and frames stay on this machine. **Research prototype: validated on one short clip only. See "Results so far" and `ZOO_TRIAL.md`.**
+
+In the author's test setup (footage is not in this repo), frames are `data/frames_8854/00001.jpg` through `00120.jpg`, 1920×1080, one frame per second (1 fps), covering the first 2 minutes of `~/Downloads/IMG_8854.MOV`. There is no `00000.jpg`. Earlier results are kept in `out/runs/old_frames/` (2 fps frames in `data/frames`) and `out/runs/fps0.5/` (the 0.5 fps cut this replaced).
+
+## Setup
+
+```bash
+python3.11 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+```
+
+This Mac did not have Python 3.11, so the environment was created with Homebrew `python@3.11` (3.11.18).
+
+## Frame rate
+
+`fps` is set per species in `config.yaml` (`species`, `species_fps`). Tortoises are set to 1 fps to match `data/frames_8854`; fast lizards should use 10 to 15. The value must match how `data/frames` was extracted. Changing it does not re-extract frames:
+
+```bash
+ffmpeg -i INPUT.MOV -vf fps=2 -q:v 2 data/frames/%05d.jpg
+```
+
+Set `source_video` in `config.yaml` to the original clip and keep that file. Full-rate activity measures will read it later. The phone clips in Downloads are HDR (HLG HEVC), so convert to SDR before re-extracting if colours look washed out.
+
+## Step 1 — detect
+
+```bash
+python src/detect.py
+```
+
+Uses `config.yaml`. By default it scores the first frame plus every 20th frame (`1, 20, 40, …, 120`) with `IDEA-Research/grounding-dino-base`.
+
+Writes:
+
+- `out/detections.json` — per frame, `{label, score, box_xyxy}`
+- `out/overlays/` — the same frame with boxes and scores drawn on it
+
+Options, for comparisons that should not overwrite the main output:
+
+```bash
+python src/detect.py --frames 1 30                      # chosen frames only
+python src/detect.py --model-size tiny --out-dir out/runs/tiny
+python src/detect.py --animal-prompts turtle --out-dir out/runs/base_turtle
+```
+
+`box_threshold` stays at 0.25. False boxes are removed in a review step, not by raising the threshold. Heat-lamp boxes are zone suggestions only; zones are confirmed or redrawn by hand.
+
+Device order is CUDA, then MPS, then CPU. If MPS rejects an op, the script continues on CPU.
+
+The current transformers docs (5.22) pass labels as a list (`[["tortoise", "heat lamp", "water dish"]]`) and call the score cutoff `threshold`. The checkpoint card still shows the older `"tortoise. heat lamp."` string and `box_threshold`. This script follows the docs. `box_threshold` in `config.yaml` is that `threshold` argument.
+
+## Step 2 — track
+
+SAM 2.1 video predictor, official repo, pretrained tiny checkpoint. Install (already done in `.venv`):
+
+```bash
+SAM2_BUILD_CUDA=0 pip install -r requirements.txt   # SAM-2 is pinned to a commit
+mkdir -p checkpoints
+curl -L -o checkpoints/sam2.1_hiera_tiny.pt \
+  https://dl.fbaipublicfiles.com/segment_anything_2/092824/sam2.1_hiera_tiny.pt
+```
+
+The warning `cannot import name '_C'` is expected without the CUDA extension. It only skips small hole-filling in masks.
+
+On this Mac (MPS) tracking takes about 1 s per frame for three animals, so 120 frames take about 2–3 minutes.
+
+1. Confirm animals on frame 1. Detector boxes are numbered. In the window, click a box to delete it, click an animal to add it (right-click undoes the last click), and close the window to save. The tortoise in the plants is at about (1600, 455).
+
+   ```bash
+   python src/review.py first-frame
+   python src/review.py first-frame --no-gui --delete 2 --add 1600 455   # same, without a window
+   ```
+
+   Kept boxes get IDs 1, 2, … then clicked animals. Saved to `out/review/animals.json`.
+
+2. Track:
+
+   ```bash
+   python src/track.py
+   ```
+
+   Chunks of `chunk_size` frames. The last masks of a chunk seed the next one, so IDs carry over. Every `redetect_every` frames the detector runs again. A tortoise box that is not on a tracked animal is a candidate: in a terminal you're asked `accept / reject / existing id`, otherwise it is saved as pending (`--no-prompt` forces that).
+
+3. Pending candidates:
+
+   ```bash
+   python src/review.py candidates --list
+   python src/review.py candidates --accept f00010_1           # new animal
+   python src/review.py candidates --accept f00090_1 --as 2    # animal 2 came back
+   python src/review.py candidates --reject f00020_1
+   python src/track.py --start 10                              # re-track from the earliest accepted frame
+   ```
+
+4. Fix drift with one click, then continue from that frame (earlier frames are kept):
+
+   ```bash
+   python src/track.py --reprompt 61 2 1450 400    # frame, animal_id, x, y
+   ```
+
+If two IDs end up on one animal (mask overlap above `duplicate_max_overlap`), the weaker one is marked not visible and the script prints the `--reprompt` command that swaps it back.
+
+Writes:
+
+- `out/tracks.csv`: one row per frame per animal, with columns `frame, t_seconds, animal_id, cx, cy, area, x0, y0, x1, y1, visible`. `t_seconds = (frame - 1) / fps`. Centroid, area (pixels) and inclusive box come from the mask. When `visible` is 0, `area` is 0 and the coordinates are empty.
+- `out/masks/00001.png …`: 8-bit, pixel value = `animal_id`, 0 = background.
+- `out/track_overlays/` and `out/track_strip.jpg`: masks with ID labels.
+
+`--work-dir DIR` puts all of the above under `DIR` for test runs. The test run in `out/runs/track_test/` used my clicks, not yours.
+
+Colab is not needed at this speed. For a long clip on Colab GPU: upload the project folder to your own Drive, then `!pip install -r requirements.txt`, the `curl` line above, and `!python src/track.py --no-prompt`. Review candidates afterwards with `review.py candidates`.
+
+## Step 3: measure (states, zones, heat maps)
+
+```bash
+python src/metrics.py --tracks out/tracks.csv --zones data/zones.json \
+    --out-dir out/metrics/run1 --frames data/frames_8854 --fps 1
+```
+
+`--my-cv-dir` defaults to `cvlib/`, which holds the measurement code (see `cvlib/README.md`).
+Zones are polygons in pixels. Draw them once per camera view:
+
+```bash
+python src/draw_zones.py --image data/frames_8854/00001.jpg --out data/zones.json lamp_left lamp_right
+```
+
+(`examples/zones.example.json` shows the format.) Writes, into `--out-dir`:
+
+- `states.csv`: per frame and animal, `state` (walking / stationary / not_visible), `zone`, and `measured` (true only when the animal was seen)
+- `summary.json`: seconds by state, seconds by zone (**seen** and **inferred** kept separate, never added), a lower-bound path length, camera drift check, every setting used, a fingerprint of the input files and package versions
+- `heatmaps/animal_N.png` and `debug_tracks.jpg`
+
+Defaults: walking at or above 10 px/s, stationary below 4 px/s, runs shorter than 3 samples cleaned up, steps under 3 px ignored as jitter, hidden time inferred for at most 60 s. These thresholds are guesses for a slow tortoise at 1 fps. Re-check them for your animal and camera.
+
+`python src/heat_pretty.py --tracks ... --frame ... --out ...` draws a smooth heat map of seen positions for slides.
+
+Measured and inferred time are separate lines and are never added together:
+
+- `lamp_right`, seen: frames with `visible = 1` and the centre of the mask in the zone.
+- `lamp_right (inferred)`: frames after the animal was last seen there and then hidden, up to the cap. This is an inference from the zone rule, not a measurement.
+
+Frames from a video: `scripts/extract_frames.sh INPUT.MOV 1 data/frames_clip 120` (1 fps, first 120 s).
+
+## Results so far (preliminary)
+
+One 2-minute clip, 3 tortoises, 1 fps, fixed camera. Human re-clicks on one animal at frames 61, 90 and 115 (`--reprompt`). Compared second by second with a hand-coded key made by the author.
+
+- Zone (which lamp zone): **93% agreement, kappa 0.87**.
+- Movement (walking vs still): **73% agreement, kappa 0.50**. For the one partly hidden animal: 42%.
+- The tracker lost an animal for 50 of 360 animal-seconds, mostly behind plant leaves.
+
+Read these with care:
+
+- Most movement labels for two of the three animals in the key were filled with a default after the author checked them, so 73% is generous.
+- When leaves cover or uncover part of a shell, the mask centre jumps and the tool can call that walking.
+- When two tortoises overlap, the tracker can merge them. A human re-click fixes it. A test at 2 fps made tracking worse, not better.
+- Distances are pixels, not centimetres. Nothing here has been validated on other animals, enclosures or cameras.
+
+## Not done yet
+
+Pixel-to-centimetre calibration, a second human coder, more clips, an automatic check for the mask-jump problem, and the optional video-AI search layer (never to touch the measurements).

@@ -1,0 +1,64 @@
+# Fixed-camera enclosure clip: first 2 minutes of IMG_8854, one frame per second.
+# Files are data/frames_8854/00001.jpg through 00120.jpg. There is no 00000.jpg.
+frames_dir: data/frames_8854
+detections_path: out/detections.json
+overlays_dir: out/overlays
+
+# Original video the frames were cut from. Keep it for full-rate activity
+# measures later; frames on disk are a downsampled copy.
+source_video: ~/Downloads/IMG_8854.MOV
+
+# Frame rate of the frames on disk, chosen per species.
+# fps must match how data/frames was extracted. Changing it here does not
+# re-extract frames; re-run ffmpeg at the new rate first.
+species: tortoise
+species_fps:
+  tortoise: 1       # data/frames_8854 was cut at one frame per second
+  lizard: 12        # fast lizards: 10 to 15
+default_fps: 2
+
+# Lowercase phrases passed to Grounding DINO as one list of labels.
+# Current transformers docs take [["tortoise", "heat lamp", ...]], not the
+# older "tortoise. heat lamp." string. The model card on the Hub still shows
+# that older string and a box_threshold argument; this project follows the docs.
+prompts:
+  - tortoise
+  - heat lamp
+  - water dish
+
+# Counts toward "animals per frame". Other prompts are enclosure objects.
+animal_prompts:
+  - tortoise
+
+# Lamp boxes are zone suggestions only; zones are confirmed or redrawn by hand.
+lamp_prompts:
+  - heat lamp
+
+model_size: base
+models:
+  tiny: IDEA-Research/grounding-dino-tiny
+  base: IDEA-Research/grounding-dino-base
+
+# post_process_grounded_object_detection arguments.
+# The docs renamed box_threshold to threshold (default 0.25).
+# Kept low on purpose: false boxes are removed in review, not by threshold.
+box_threshold: 0.25
+text_threshold: 0.25
+
+# Run these frame numbers, and always include the first frame as well.
+every_n_frames: 20
+
+# Step 2: SAM 2 tracking. Paths are relative to this file.
+tracking:
+  sam2_config: configs/sam2.1/sam2.1_hiera_t.yaml   # ships inside the SAM-2 package
+  sam2_checkpoint: checkpoints/sam2.1_hiera_tiny.pt
+  device: auto            # auto = cuda, then mps, then cpu
+  chunk_size: 40          # frames per SAM 2 session; the last masks seed the next one
+  redetect_every: 10      # run the detector on every Nth frame to look for new animals
+  candidate_max_iou: 0.1  # a detector box is a candidate if its IoU with every tracked animal is below this
+  min_visible_area: 300
+  duplicate_max_overlap: 0.5  # two IDs whose masks overlap more than this (share of the smaller mask) are one animal   # mask pixels; smaller masks are written as not visible
+  review_dir: out/review  # animals.json, candidates.json, review images
+  tracks_path: out/tracks.csv
+  masks_dir: out/masks    # one PNG per frame, pixel value = animal_id, 0 = background
+  track_overlays_dir: out/track_overlays
