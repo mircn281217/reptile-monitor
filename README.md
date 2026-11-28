@@ -99,11 +99,11 @@ On this Mac (MPS) tracking takes about 1 s per frame for three animals, so 120 f
    python src/track.py --reprompt 61 2 1450 400    # frame, animal_id, x, y
    ```
 
-If two IDs end up on one animal (mask overlap above `duplicate_max_overlap`), the weaker one is marked not visible and the script prints the `--reprompt` command that swaps it back.
+If two IDs end up on one animal (mask overlap above `duplicate_max_overlap`), `overlap_mode` in `config.yaml` decides what happens. `drop` (the default) marks the weaker ID not visible and prints the `--reprompt` command that swaps it back. `reid` is not available yet because it needs `src/reid.py`.
 
 Writes:
 
-- `out/tracks.csv`: one row per frame per animal, with columns `frame, t_seconds, animal_id, cx, cy, area, x0, y0, x1, y1, visible`. `t_seconds = (frame - 1) / fps`. Centroid, area (pixels) and inclusive box come from the mask. When `visible` is 0, `area` is 0 and the coordinates are empty.
+- `out/tracks.csv`: one row per frame per animal, with columns `frame, t_seconds, animal_id, cx, cy, area, x0, y0, x1, y1, visible, position_status`. `t_seconds = (frame - 1) / fps`. Centroid, area (pixels) and inclusive box come from the mask. When `visible` is 0, `area` is 0 and the coordinates are empty. `position_status` is `measured` (the mask saw the animal), `lost`, or `inferred_overlap` (reid mode only). `metrics.py` counts only `measured` rows as positions.
 - `out/masks/00001.png …`: 8-bit, pixel value = `animal_id`, 0 = background.
 - `out/track_overlays/` and `out/track_strip.jpg`: masks with ID labels.
 
