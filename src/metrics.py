@@ -1,6 +1,7 @@
 """Turn tracks.csv into states, zone time, heat maps and a summary.
 
-Reads:  a tracks.csv (frame, t_seconds, animal_id, cx, cy, ..., visible) and data/zones.json
+Reads:  a tracks.csv (frame, t_seconds, animal_id, cx, cy, ..., visible, position_status) and data/zones.json
+        Only rows with position_status "measured" count as positions.
 Writes: states.csv, summary.json, heatmaps/animal_<id>.png, debug_tracks.jpg  (into --out-dir)
 
 Seen time and inferred time are always counted separately.
@@ -34,7 +35,9 @@ def read_tracks(path: Path) -> dict[str, dict]:
         rows.sort(key=lambda r: int(r["frame"]))
         pts = np.full((len(rows), 2), np.nan)
         for i, r in enumerate(rows):
-            if r["visible"] == "1" and r["cx"] != "":
+            # Files written before position_status existed hold measured rows only.
+            measured = r.get("position_status", "measured") == "measured"
+            if measured and r["visible"] == "1" and r["cx"] != "":
                 pts[i] = (float(r["cx"]), float(r["cy"]))
         out[animal_id] = {"frames": [int(r["frame"]) for r in rows], "points": pts}
     return out

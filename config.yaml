@@ -56,8 +56,9 @@ tracking:
   chunk_size: 40          # frames per SAM 2 session; the last masks seed the next one
   redetect_every: 10      # run the detector on every Nth frame to look for new animals
   candidate_max_iou: 0.1  # a detector box is a candidate if its IoU with every tracked animal is below this
-  min_visible_area: 300
-  duplicate_max_overlap: 0.5  # two IDs whose masks overlap more than this (share of the smaller mask) are one animal   # mask pixels; smaller masks are written as not visible
+  min_visible_area: 300   # mask pixels; smaller masks are written as not visible
+  duplicate_max_overlap: 0.5  # two IDs whose masks overlap more than this (share of the smaller mask) are one animal
+  overlap_mode: drop      # drop: the weaker duplicate ID is marked not visible (lost). reid: needs src/reid.py, not added yet
   review_dir: out/review  # animals.json, candidates.json, review images
   tracks_path: out/tracks.csv
   masks_dir: out/masks    # one PNG per frame, pixel value = animal_id, 0 = background

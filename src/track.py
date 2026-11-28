@@ -10,9 +10,14 @@ overlaps no tracked animal becomes a candidate. In a terminal you are asked to
 accept or reject it on the spot; otherwise it is saved as pending for
 `review.py candidates`.
 
+If two IDs land on one animal (tracking.duplicate_max_overlap), overlap_mode
+decides what happens. "drop" marks the weaker ID not visible for the rest of the
+chunk. "reid" needs src/reid.py, which is not in the project yet.
+
 Writes tracks.csv (frame, t_seconds, animal_id, cx, cy, area, x0, y0, x1, y1,
-visible), one PNG mask per frame (pixel value = animal_id), overlay images, and
-an overlay strip.
+visible, position_status), one PNG mask per frame (pixel value = animal_id),
+overlay images, and an overlay strip. position_status is "measured" (the mask
+saw the animal), "inferred_overlap" (reid mode only) or "lost".
 """
 
 from __future__ import annotations
@@ -36,7 +41,9 @@ from animals_io import (
 )
 from detect import ROOT, Detector, frame_number, list_frames, load_config
 
-COLUMNS = ["frame", "t_seconds", "animal_id", "cx", "cy", "area", "x0", "y0", "x1", "y1", "visible"]
+COLUMNS = ["frame", "t_seconds", "animal_id", "cx", "cy", "area", "x0", "y0", "x1", "y1", "visible",
+           "position_status"]
+OVERLAP_MODES = ("drop", "reid")
 PALETTE = [(80, 220, 120), (70, 170, 255), (255, 170, 40), (230, 80, 230), (255, 80, 80),
            (60, 230, 230), (200, 200, 60), (160, 120, 255)]
 CHUNK_DIR = ROOT / ".cache" / "sam2_chunk"
@@ -149,9 +156,10 @@ def rows_for_frame(frame: int, t_seconds: float, labels: np.ndarray, ids: list[i
         row = {"frame": frame, "t_seconds": t_seconds, "animal_id": animal_id}
         if len(xs):
             row.update(cx=round(float(xs.mean()), 2), cy=round(float(ys.mean()), 2), area=int(len(xs)),
-                       x0=int(xs.min()), y0=int(ys.min()), x1=int(xs.max()), y1=int(ys.max()), visible=1)
+                       x0=int(xs.min()), y0=int(ys.min()), x1=int(xs.max()), y1=int(ys.max()), visible=1,
+                       position_status="measured")
         else:
-            row.update(cx="", cy="", area=0, x0="", y0="", x1="", y1="", visible=0)
+            row.update(cx="", cy="", area=0, x0="", y0="", x1="", y1="", visible=0, position_status="lost")
         rows.append(row)
     return rows
 
@@ -180,6 +188,12 @@ class Run:
         self.rows: dict[int, list[dict]] = {}
         self.device = pick_sam_device(str(self.tracking.get("device", "auto")))
         self.predictor = None
+        self.overlap_mode = str(self.tracking.get("overlap_mode", "drop"))
+        if self.overlap_mode not in OVERLAP_MODES:
+            raise SystemExit(f"tracking.overlap_mode must be one of {OVERLAP_MODES}, got {self.overlap_mode!r}")
+        if self.overlap_mode == "reid" and not (Path(__file__).parent / "reid.py").exists():
+            raise SystemExit("tracking.overlap_mode: reid needs src/reid.py (hold_suppressed, match_boxes), "
+                             "which is not in the project yet. Use overlap_mode: drop for now.")
 
     # ------------------------------------------------------------------ setup
 
@@ -210,6 +224,8 @@ class Run:
             for row in csv.DictReader(handle):
                 frame = int(row["frame"])
                 if frame < start:
+                    # Files written before position_status existed hold measured rows only.
+                    row.setdefault("position_status", "measured" if row["visible"] == "1" else "lost")
                     self.rows.setdefault(frame, []).append(row)
         labels = np.array(Image.open(mask_path))
         return {int(i): labels == i for i in np.unique(labels) if i}
@@ -384,7 +400,8 @@ class Run:
                 for animal_id in ids:
                     writer.writerow(by_id.get(animal_id) or {
                         "frame": frame, "t_seconds": self.t_seconds(frame), "animal_id": animal_id,
-                        "cx": "", "cy": "", "area": 0, "x0": "", "y0": "", "x1": "", "y1": "", "visible": 0})
+                        "cx": "", "cy": "", "area": 0, "x0": "", "y0": "", "x1": "", "y1": "", "visible": 0,
+                        "position_status": "lost"})
         print(f"wrote {path} ({len(self.rows)} frames x {len(ids)} animals)")
 
     def write_overlays(self, start: int) -> None:
