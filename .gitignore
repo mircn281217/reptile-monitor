@@ -21,3 +21,5 @@ answer_key*
 
 config_fps2.yaml
 config_clip2.yaml
+
+config_snake*.yaml

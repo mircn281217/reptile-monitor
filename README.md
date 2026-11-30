@@ -185,6 +185,12 @@ What this shows:
 - **The key is mostly defaults.** Animals 1 and 2 are all one label, and most of animal 3's labels were defaulted, so these numbers are rough.
 - Because the ID merge was found on this clip, clip 2 is now a bug-finding clip. It is not a clean held-out test any more. A third clip is needed for that.
 
+## Snake clips (handheld footage fails the camera check)
+
+Two 29-second handheld clips of a snake (2 fps, one animal) were run through detection and tracking. The detector boxed the snake (score 0.88 on one clip) and SAM 2 followed it through all 58 frames, but the measure step warned that the camera had moved (worst shift 90 px and 34 px) and reported the snake "walking" for about 21 of 29 seconds. The masks barely change, so that walking is camera shake plus leaves covering and uncovering the snake, not movement. These runs are **not valid measurements** and are not reported as results.
+
+The tool needs a fixed camera. Check `summary.json` for the drift warning before trusting any state or distance. Camera-shake correction (subtracting the measured picture shift from each position) is not done yet. Climbing is not a measured state yet.
+
 ## Not done yet
 
 Fixing the ID merge: `overlap_mode: reid` keeps a hidden animal's ID and labels its frames `inferred_overlap`, but the step that re-prompts SAM 2 from a matched detector box has only run in unit tests, not on real frames, and the ID merge on clip 2 has not been re-run. A held animal stays held until it is measured again, so it would also hold an animal that really walked away (labelled as a guess). Third clip for a clean held-out test. Pixel-to-centimetre calibration, a second human coder, more clips, an automatic check for the mask-jump problem, and the optional video-AI search layer (never to touch the measurements).
