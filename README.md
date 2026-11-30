@@ -1,6 +1,6 @@
 # Reptile monitor
 
-Turns fixed-camera enclosure video into checkable behavior and space-use numbers. Step 1 finds each animal and the heat lamps with a pretrained Grounding DINO model, step 2 tracks them with SAM 2, step 3 measures states, zones and heat maps with plain Python. A person confirms every animal. Nothing is trained, and video and frames stay on this machine. **Research prototype: validated on one short clip only. See "Results so far" and `ZOO_TRIAL.md`.**
+Turns fixed-camera enclosure video into checkable behavior and space-use numbers. Step 1 finds each animal and the heat lamps with a pretrained Grounding DINO model, step 2 tracks them with SAM 2, step 3 measures states, zones and heat maps with plain Python. A person confirms every animal. Nothing is trained, and video and frames stay on this machine. **Research prototype: checked on two short clips (the second one found a tracking bug). See "Results so far" and `ZOO_TRIAL.md`.**
 
 In the author's test setup (footage is not in this repo), frames are `data/frames_8854/00001.jpg` through `00120.jpg`, 1920×1080, one frame per second (1 fps), covering the first 2 minutes of `~/Downloads/IMG_8854.MOV`. There is no `00000.jpg`. Earlier results are kept in `out/runs/old_frames/` (2 fps frames in `data/frames`) and `out/runs/fps0.5/` (the 0.5 fps cut this replaced).
 
@@ -156,6 +156,25 @@ Read these with care:
 - When leaves cover or uncover part of a shell, the mask centre jumps and the tool can call that walking.
 - When two tortoises overlap, the tracker can merge them. A human re-click fixes it. A test at 2 fps made tracking worse, not better.
 - Distances are pixels, not centimetres. Nothing here has been validated on other animals, enclosures or cameras.
+
+## Second clip (untouched baseline, then a bug found)
+
+A second 2-minute clip was cut from a random start (847 s) of the same long video, with the same camera and the same settings. Tracking was run once with no human re-clicks. Three candidate detections were left pending (one far-left tortoise at frames 110 and 120, one at frame 70). The key was made by the author after the run, and the author did not look at the tool's output while coding it.
+
+| | Zone | State |
+|---|---|---|
+| All animals | 70% (kappa 0.53) | 59% (kappa 0.30) |
+| Animal 1, centre, easy | 100% | 100% |
+| Animal 2, bottom left | 21% | 25% |
+| Animal 3, behind a leaf | 88% | 52% |
+
+What this shows:
+
+- This is worse than clip 1 (93% zone, 73% movement). Clip 1 had human re-clicks and clip 2 did not, so the two are not a fair match, but the gap is large.
+- Animal 2 was lost at about frame 31, when its mask overlapped animal 3's and the tracker marked it not visible. It was tracked in only 30 of 120 frames. Scoring counts a not-visible frame as a miss.
+- Animal 3 sits behind a leaf. Its mask centre jumps as the leaf covers and uncovers it, so the tool called it walking for 55 frames when the key says stationary.
+- **The key is mostly defaults.** Animals 1 and 2 are all one label, and most of animal 3's labels were defaulted, so these numbers are rough.
+- Because the ID merge was found on this clip, clip 2 is now a bug-finding clip. It is not a clean held-out test any more. A third clip is needed for that.
 
 ## Not done yet
 
