@@ -187,4 +187,4 @@ What this shows:
 
 ## Not done yet
 
-Pixel-to-centimetre calibration, a second human coder, more clips, an automatic check for the mask-jump problem, and the optional video-AI search layer (never to touch the measurements).
+Fixing the ID merge: `overlap_mode: reid` keeps a hidden animal's ID and labels its frames `inferred_overlap`, but the step that re-prompts SAM 2 from a matched detector box has only run in unit tests, not on real frames, and the ID merge on clip 2 has not been re-run. A held animal stays held until it is measured again, so it would also hold an animal that really walked away (labelled as a guess). Third clip for a clean held-out test. Pixel-to-centimetre calibration, a second human coder, more clips, an automatic check for the mask-jump problem, and the optional video-AI search layer (never to touch the measurements).
