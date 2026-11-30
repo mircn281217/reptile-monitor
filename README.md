@@ -99,11 +99,20 @@ On this Mac (MPS) tracking takes about 1 s per frame for three animals, so 120 f
    python src/track.py --reprompt 61 2 1450 400    # frame, animal_id, x, y
    ```
 
-If two IDs end up on one animal (mask overlap above `duplicate_max_overlap`), `overlap_mode` in `config.yaml` decides what happens. `drop` (the default) marks the weaker ID not visible and prints the `--reprompt` command that swaps it back. `reid` is not available yet because it needs `src/reid.py`.
+If two IDs end up on one animal (mask overlap above `duplicate_max_overlap`), `overlap_mode` in `config.yaml` decides what happens. In both modes the script prints the `--reprompt` command that swaps the IDs back.
+
+- `drop` (the default) marks the weaker ID `lost` until it is prompted again.
+- `reid` (`src/reid.py`) keeps the weaker ID and writes its last measured box with `position_status = inferred_overlap` and `visible = 0`. At each chunk start, the detector boxes are matched to IDs that are held or lost, and a matched ID is tracked again from its box. Every ID takes part in the matching, so a box on an animal that is already tracked can't be given to a hidden one. Each box gets at most one ID, and each ID at most one box.
+  - `reid_min_iou: 0.1`: a box can match an ID if its IoU with the ID's last known box is at least this,
+  - `reid_max_dist_px: 150`: or if the two box centres are at most this many pixels apart.
+
+  Both thresholds are untuned starting guesses, not measured values.
+
+Tests for `reid.py`: `python -m pytest tests`.
 
 Writes:
 
-- `out/tracks.csv`: one row per frame per animal, with columns `frame, t_seconds, animal_id, cx, cy, area, x0, y0, x1, y1, visible, position_status`. `t_seconds = (frame - 1) / fps`. Centroid, area (pixels) and inclusive box come from the mask. When `visible` is 0, `area` is 0 and the coordinates are empty. `position_status` is `measured` (the mask saw the animal), `lost`, or `inferred_overlap` (reid mode only). `metrics.py` counts only `measured` rows as positions.
+- `out/tracks.csv`: one row per frame per animal, with columns `frame, t_seconds, animal_id, cx, cy, area, x0, y0, x1, y1, visible, position_status`. `t_seconds = (frame - 1) / fps`. Centroid, area (pixels) and inclusive box come from the mask. When `visible` is 0, `area` is 0 and the coordinates are empty, except in `inferred_overlap` rows. `position_status` is `measured` (the mask saw the animal), `lost` (no position), or `inferred_overlap` (reid mode only: hidden by another animal's mask, with the coordinates copied from the last `measured` row and `visible` still 0). `metrics.py` counts only `measured` rows as positions.
 - `out/masks/00001.png …`: 8-bit, pixel value = `animal_id`, 0 = background.
 - `out/track_overlays/` and `out/track_strip.jpg`: masks with ID labels.
 

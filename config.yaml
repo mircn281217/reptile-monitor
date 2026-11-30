@@ -58,7 +58,11 @@ tracking:
   candidate_max_iou: 0.1  # a detector box is a candidate if its IoU with every tracked animal is below this
   min_visible_area: 300   # mask pixels; smaller masks are written as not visible
   duplicate_max_overlap: 0.5  # two IDs whose masks overlap more than this (share of the smaller mask) are one animal
-  overlap_mode: drop      # drop: the weaker duplicate ID is marked not visible (lost). reid: needs src/reid.py, not added yet
+  overlap_mode: drop      # drop: the weaker duplicate ID is marked lost. reid: held at its last measured box (inferred_overlap)
+  # reid mode only. Untuned starting guesses: a detector box can be re-matched to a held or lost ID
+  # if its IoU with the ID's last known box is at least reid_min_iou, or the box centres are within reid_max_dist_px.
+  reid_min_iou: 0.1
+  reid_max_dist_px: 150
   review_dir: out/review  # animals.json, candidates.json, review images
   tracks_path: out/tracks.csv
   masks_dir: out/masks    # one PNG per frame, pixel value = animal_id, 0 = background

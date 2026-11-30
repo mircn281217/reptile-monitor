@@ -11,8 +11,11 @@ accept or reject it on the spot; otherwise it is saved as pending for
 `review.py candidates`.
 
 If two IDs land on one animal (tracking.duplicate_max_overlap), overlap_mode
-decides what happens. "drop" marks the weaker ID not visible for the rest of the
-chunk. "reid" needs src/reid.py, which is not in the project yet.
+decides what happens. "drop" marks the weaker ID not visible (lost) for the rest
+of the chunk. "reid" (src/reid.py) instead holds the weaker ID at its last
+measured box as inferred_overlap, and at each chunk start matches detector
+boxes to IDs that are held or lost (reid_min_iou, reid_max_dist_px) and
+re-prompts SAM 2 with the matched box.
 
 Writes tracks.csv (frame, t_seconds, animal_id, cx, cy, area, x0, y0, x1, y1,
 visible, position_status), one PNG mask per frame (pixel value = animal_id),
@@ -40,6 +43,7 @@ from animals_io import (
     save_animals, save_candidates,
 )
 from detect import ROOT, Detector, frame_number, list_frames, load_config
+from reid import INFERRED_OVERLAP, hold_suppressed, match_boxes, row_box, update_last_measured
 
 COLUMNS = ["frame", "t_seconds", "animal_id", "cx", "cy", "area", "x0", "y0", "x1", "y1", "visible",
            "position_status"]
@@ -191,9 +195,9 @@ class Run:
         self.overlap_mode = str(self.tracking.get("overlap_mode", "drop"))
         if self.overlap_mode not in OVERLAP_MODES:
             raise SystemExit(f"tracking.overlap_mode must be one of {OVERLAP_MODES}, got {self.overlap_mode!r}")
-        if self.overlap_mode == "reid" and not (Path(__file__).parent / "reid.py").exists():
-            raise SystemExit("tracking.overlap_mode: reid needs src/reid.py (hold_suppressed, match_boxes), "
-                             "which is not in the project yet. Use overlap_mode: drop for now.")
+        self.reid = self.overlap_mode == "reid"
+        self.last_measured: dict[int, dict] = {}
+        self.held: set[int] = set()
 
     # ------------------------------------------------------------------ setup
 
@@ -227,6 +231,11 @@ class Run:
                     # Files written before position_status existed hold measured rows only.
                     row.setdefault("position_status", "measured" if row["visible"] == "1" else "lost")
                     self.rows.setdefault(frame, []).append(row)
+        if self.reid and self.rows:
+            for frame in sorted(self.rows):
+                update_last_measured(self.last_measured, self.rows[frame])
+            self.held = {int(r["animal_id"]) for r in self.rows[max(self.rows)]
+                         if r["position_status"] == INFERRED_OVERLAP}
         labels = np.array(Image.open(mask_path))
         return {int(i): labels == i for i in np.unique(labels) if i}
 
@@ -267,6 +276,7 @@ class Run:
         t0 = time.time()
 
         with torch.inference_mode(), amp_context(self.device):
+            matched = self.reidentify(s, ids, first, prompts, seeds) if self.reid else {}
             state = self.predictor.init_state(str(link_chunk(chunk)), offload_video_to_cpu=True)
             tracked = []
             for animal_id in ids:
@@ -282,6 +292,9 @@ class Run:
                     tracked.append(animal_id)
                 elif animal_id in seeds and seeds[animal_id].any():
                     self.predictor.add_new_mask(state, frame_idx=0, obj_id=animal_id, mask=seeds[animal_id])
+                    tracked.append(animal_id)
+                elif animal_id in matched:
+                    self.predictor.add_new_points_or_box(state, frame_idx=0, obj_id=animal_id, box=matched[animal_id])
                     tracked.append(animal_id)
 
             labels = None
@@ -301,9 +314,15 @@ class Run:
                                                 float(self.tracking["duplicate_max_overlap"]))
                     for lost, kept in dropped:
                         duplicates.add(lost)
-                        print(f"\n  frame {frame}: animal {lost} is on the same animal as {kept}; "
-                              f"marking {lost} not visible. If this animal is really {lost}, run "
-                              f"--reprompt {frame} {lost} X Y with X Y on it")
+                        if self.reid:
+                            self.held.add(lost)
+                            print(f"\n  frame {frame}: animal {lost} is on the same animal as {kept}; "
+                                  f"holding {lost} at its last measured box (inferred_overlap). If this "
+                                  f"animal is really {lost}, run --reprompt {frame} {lost} X Y with X Y on it")
+                        else:
+                            print(f"\n  frame {frame}: animal {lost} is on the same animal as {kept}; "
+                                  f"marking {lost} not visible. If this animal is really {lost}, run "
+                                  f"--reprompt {frame} {lost} X Y with X Y on it")
                     self.save_frame(frame, labels, ids)
                     if self.redetect_due(frame, s) and self.check_new_animals(frame, labels):
                         stop_at = frame
@@ -317,7 +336,58 @@ class Run:
 
     def save_frame(self, frame: int, labels: np.ndarray, ids: list[int]) -> None:
         Image.fromarray(labels).save(self.paths["masks"] / f"{frame:05d}.png", optimize=True)
-        self.rows[frame] = rows_for_frame(frame, self.t_seconds(frame), labels, ids)
+        rows = rows_for_frame(frame, self.t_seconds(frame), labels, ids)
+        if self.reid:
+            update_last_measured(self.last_measured, rows)
+            self.held -= {r["animal_id"] for r in rows if r["position_status"] == "measured"}
+            rows = [hold_suppressed(r, self.last_measured.get(r["animal_id"])) if r["animal_id"] in self.held
+                    else r for r in rows]
+        self.rows[frame] = rows
+
+    # ------------------------------------------------------------- reid mode
+
+    def reidentify(self, s: int, ids: list[int], first: dict[int, int], prompts: dict,
+                   seeds: dict[int, np.ndarray]) -> dict[int, list[float]]:
+        """At a chunk start, find detector boxes for held or lost IDs. Returns animal_id -> box.
+
+        Every active ID takes part in the matching with its last known box (prompt,
+        seed mask or last measurement), so a box on an animal that is already tracked
+        cannot be handed to a hidden ID. Only held or lost IDs are re-prompted.
+        """
+        known: dict[int, list[float]] = {}
+        for animal_id in ids:
+            if first[animal_id] > s:
+                continue
+            if animal_id in prompts:
+                prompt = prompts[animal_id]
+                known[animal_id] = prompt.get("box_xyxy") or prompt["point_xy"] * 2
+            elif animal_id in seeds and seeds[animal_id].any():
+                ys, xs = np.nonzero(seeds[animal_id])
+                known[animal_id] = [float(xs.min()), float(ys.min()), float(xs.max()), float(ys.max())]
+            elif animal_id in self.last_measured:
+                known[animal_id] = row_box(self.last_measured[animal_id])
+        need = [i for i in known if i not in prompts and not (i in seeds and seeds[i].any())]
+        if not need:
+            return {}
+        image = Image.open(self.frames[self.index[s]]).convert("RGB")
+        boxes = [b["box_xyxy"] for b in self.get_detector().animals(image)]
+        pairs = match_boxes(boxes, known, float(self.tracking["reid_min_iou"]),
+                            float(self.tracking["reid_max_dist_px"]))
+        matched = {i: boxes[pairs[i]] for i in need if i in pairs}
+        for animal_id in need:
+            state = "held" if animal_id in self.held else "lost"
+            if animal_id in matched:
+                print(f"  frame {s}: {state} animal {animal_id} matched detector box "
+                      f"{[round(v) for v in matched[animal_id]]}; tracking it again")
+            else:
+                print(f"  frame {s}: {state} animal {animal_id}: no detector box matched")
+        return matched
+
+    def get_detector(self) -> Detector:
+        if self.detector is None:
+            print("loading the detector ...")
+            self.detector = Detector(self.config)
+        return self.detector
 
     # ---------------------------------------------------------- re-detection
 
