@@ -185,11 +185,29 @@ What this shows:
 - **The key is mostly defaults.** Animals 1 and 2 are all one label, and most of animal 3's labels were defaulted, so these numbers are rough.
 - Because the ID merge was found on this clip, clip 2 is now a bug-finding clip. It is not a clean held-out test any more. A third clip is needed for that.
 
-## Snake clips (handheld footage fails the camera check)
+## Snake clips (three 30-second trials)
 
-Two 29-second handheld clips of a snake (2 fps, one animal) were run through detection and tracking. The detector boxed the snake (score 0.88 on one clip) and SAM 2 followed it through all 58 frames, but the measure step warned that the camera had moved (worst shift 90 px and 34 px) and reported the snake "walking" for about 21 of 29 seconds. The masks barely change, so that walking is camera shake plus leaves covering and uncovering the snake, not movement. These runs are **not valid measurements** and are not reported as results.
+Three short snake clips were run through the same steps (detect, track, measure, plot) as the tortoises: one animal each, 2 fps, no training. They are a first look, not results. The snake was boxed and followed in every clip, and what happened next depended on the camera and on what hid the animal.
 
-The tool needs a fixed camera. Check `summary.json` for the drift warning before trusting any state or distance. Camera-shake correction (subtracting the measured picture shift from each position) is not done yet. Climbing is not a measured state yet.
+| Clip | Camera | What the tool did | What it means |
+|---|---|---|---|
+| IMG_8886 (29 s) | handheld, 82 px worst shift | Boxed at score 0.88, masked in 58 of 58 frames | Without correction the tool said "walking" for 21 of 29 s. That was camera shake. |
+| IMG_8888 (29 s) | handheld, 29 px worst shift | Boxed at 0.47 and masked in 58 of 58 frames | Mean body height rose from about 135 to about 210 px, a small climb or change of position. |
+| IMG_8855, 30 to 60 s | steadiest of the long clips, 15 px | Masked in 60 of 60 frames, area 16,000 to 20,000 px | Most of the snake is behind a log and leaves. The mask follows one visible patch, which stays still, and misses a head that lifts at the end. |
+
+What was added for snakes:
+
+- `src/snake_plots.py` draws a body-occupancy map (share of time each pixel is covered by the body, not the centre point, which is misleading for a long animal), an optional head trace, and a height histogram with height over time. `--stabilize` removes camera shake by moving each mask back by the measured picture shift. It does not fix a camera that pans or zooms.
+- The head trace needs the head position on frame 1 (`--head X Y`) and follows the body end nearest the last head, so it can flip if the snake coils. Check it by eye.
+- Heights are pixels above the lowest mask point seen (or `--floor-y`), not centimetres.
+
+Limits:
+
+- **Handheld footage does not meet the fixed-camera requirement.** The measure step prints a drift warning. Do not trust walking, distance or zone numbers when it appears. IMG_8861 (6 min) shifted at least 62 px in every 30-second window and was not run.
+- **Hidden animals:** when plants or logs cover most of the snake, the mask follows only the visible part. The tool then measures that part, not the animal.
+- **No climbing state yet.** Climbing is not measured as a state. The height plot is the nearest thing, and none of these three clips shows a clear climb. A clip filmed from a fixed spot where the snake climbs is the first real test.
+- **No hand-coded key** was made for any snake clip, so there is no accuracy number.
+- The papers read for snake behavior (hognose snakes in two habitats, an emerald tree boa, bearded dragons) use hand coding and time budgets with hiding versus exposed and activity categories. This tool's seen versus hidden time lines up with that idea. It has not been checked against them.
 
 ## Not done yet
 
