@@ -87,6 +87,22 @@ footer{margin-top:40px;color:var(--muted);font-size:13px;border-top:1px solid va
 </div>
 </section>
 
+<section id="behaviors">
+<h2>Behaviors and alerts</h2>
+<div class="banner warn"><b>What is measured and what is not.</b> Today the tool measures walking, still, zones and distance. The alerts below are simple rules on those measurements. Mating, biting and fighting are <b>not detected</b>.</div>
+<div class="card">
+  <video id="alertVid" controls muted loop playsinline preload="metadata" style="width:100%;border-radius:6px;background:#000" src="abnormal_activity_alert_30s.mp4" onerror="document.getElementById('behaviors').querySelector('.card').style.display='none'"></video>
+  <p class="sub" style="margin:8px 0 0">Demo of unusual-activity alerts on real tracks (10x time-lapse). Each alert is a plain rule: an animal still for 60 s, not seen for 60 s, or two measured animals within 200 px. "Close contact" means near each other, not fighting or mating.</p>
+</div>
+<div class="card" style="margin-top:12px"><table>
+<tr><th>Behavior</th><th>Status</th><th>How</th></tr>
+<tr><td>Walking vs still</td><td>Measured</td><td>From tracked positions; spot-checked against a person</td></tr>
+<tr><td>Zone use, distance, speed</td><td>Measured</td><td>Pixels, not cm; seen frames only</td></tr>
+<tr><td>Long rest, out of view, close contact</td><td>Rule-based alert (demo)</td><td>Thresholds on the tracks, so you can see exactly why each fired</td></tr>
+<tr><td>Mating, biting, fighting</td><td>Not detected yet</td><td>Would need a video-AI model for suggestions and a person confirming each one. Never counted as measured.</td></tr>
+</table></div>
+</section>
+
 <h2>How it works</h2>
 <div class="steps">
   <div class="step"><b>1. Detect</b>A pretrained model (Grounding DINO) boxes animals from a text prompt such as "tortoise".<code>python src/detect.py</code></div>

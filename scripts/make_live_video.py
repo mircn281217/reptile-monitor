@@ -89,6 +89,10 @@ def main():
     ap.add_argument("--full-labels", action="store_true",
                     help="write the full words on held / human-confirmed boxes (default: just 'ID n'; "
                          "the dashed outline, the panel chip and the legend still say it is not measured)")
+    ap.add_argument("--alerts", default="",
+                    help="alerts.csv from scripts/find_alerts.py. Draws a banner for 2 s of video after each alert, "
+                         "a counter and markers on the timeline. Rule-based only, not behaviour calls.")
+    ap.add_argument("--alert-hold", type=int, default=20, help="frames (data seconds) a banner stays on screen")
     ap.add_argument("--theme", choices=["light", "dark"], default="light", help="colour of the side panel and timeline")
     args = ap.parse_args()
     global BG, PANEL, INK, MUTED, LINE, CARD, CELL, NOTSEEN
@@ -182,6 +186,16 @@ def main():
                 run[a]["prev"] = None
             row[a] = (run[a]["walking"], run[a]["stationary"], run[a]["dist"], run[a]["confirmed"])
         totals.append(row)
+
+    alert_rows = []
+    if args.alerts:
+        for r_ in csv.DictReader(open(args.alerts)):
+            fr_ = int(float(r_["t_s"])) + 1
+            if window[0] <= fr_ <= window[-1]:
+                alert_rows.append((fr_, r_["kind"], r_["detail"]))
+        alert_rows.sort()
+    ALERT_TITLE = {"long_rest": "LONG REST", "out_of_view": "OUT OF VIEW", "close_contact": "CLOSE CONTACT"}
+    ALERT_COL = (230, 159, 0)
 
     f_title = find_font(34, True)
     f_big = find_font(46, True)
@@ -299,11 +313,32 @@ def main():
         d.rectangle([VID_W - 360, 0, VID_W, 52], fill=(0, 0, 0, 150))
         d.text((VID_W - 346, 10), f"LIVE  {args.fps}x time-lapse", font=f_h, fill=(255, 200, 80))
 
+        # alert banner (rule-based) + counter
+        n_alerts = sum(1 for a_ in alert_rows if a_[0] <= f)
+        active = [a_ for a_ in alert_rows if a_[0] <= f < a_[0] + args.alert_hold]
+        if active:
+            t_alert_, kind_, detail_ = active[-1]
+            detail_ = f"{detail_}  (at {mmss(t_alert_ - 1)})"
+            title_ = "ALERT  " + ALERT_TITLE.get(kind_, kind_.upper())
+            wt = max(d.textlength(title_, font=f_big), d.textlength(detail_, font=f_m)) + 56
+            bx0 = 40
+            d.rounded_rectangle([bx0, 76, bx0 + wt, 76 + 96], radius=14, fill=ALERT_COL + (240,))
+            d.ellipse([bx0 + 14, 92, bx0 + 14 + 30, 92 + 30], outline=(40, 30, 0), width=4)
+            d.text((bx0 + 24, 90), "!", font=f_h, fill=(40, 30, 0))
+            d.text((bx0 + 54, 80), title_, font=f_big, fill=(40, 30, 0))
+            d.text((bx0 + 54, 134), detail_, font=f_m, fill=(40, 30, 0))
+            d.text((bx0 + 54 + 0, 176), "simple rule, not a behaviour call", font=f_s, fill=(255, 235, 190))
+
         # right panel
         d.rectangle([PANEL_X, 0, W, VID_H], fill=PANEL)
         d.text((PANEL_X + 24, 18), "REPTILE MONITOR", font=f_title, fill=INK)
         d.text((PANEL_X + 24, 62), "live measurements", font=f_m, fill=MUTED)
         d.text((PANEL_X + 24, 100), f"window {mmss(i)} / {mmss(n)}", font=f_m, fill=MUTED)
+        if args.alerts:
+            lab_ = f"alerts {n_alerts}"
+            lw_ = d.textlength(lab_, font=f_m) + 28
+            d.rounded_rectangle([W - 24 - lw_, 94, W - 24, 128], radius=17, fill=ALERT_COL if n_alerts else CELL)
+            d.text((W - 24 - lw_ + 14, 98), lab_, font=f_m, fill=(40, 30, 0) if n_alerts else MUTED)
         y = 150
         for a in ids:
             c = cls(f, a)
@@ -357,10 +392,15 @@ def main():
             col = ZONE_COLOR.get(z, NOTSEEN) if c in ("walking", "stationary") else NOTSEEN
             x_a = sx0 + k * cell
             d.rectangle([x_a, ry, x_a + max(cell, 1.5), ry + row_h - 10], fill=col)
+        # alert markers on the timeline
+        for a_ in alert_rows:
+            if a_[0] <= f:
+                ax_ = sx0 + (window.index(a_[0]) + 0.5) * cell
+                d.polygon([(ax_ - 9, H - 38), (ax_ + 9, H - 38), (ax_, H - 52)], fill=ALERT_COL)
         # playhead
         px = sx0 + (i + 1) * cell
         d.line([(px, strip_top - 6), (px, ry + row_h - 4)], fill=(255, 255, 255), width=3)
-        d.text((24, H - 30), "Pixels, not cm. 1 video frame = 1 s of real time. Dashed boxes are never counted as measured time. Pretrained models, no training; I confirm the animals.",
+        d.text((24, H - 30), ("Alerts are simple rules, not behaviour calls. " if args.alerts else "") + "Pixels, not cm. 1 video frame = 1 s of real time. Dashed boxes are never counted as measured time. Pretrained models, no training; I confirm the animals.",
                font=f_s, fill=MUTED)
 
         proc.stdin.write(np.asarray(pil).tobytes())
