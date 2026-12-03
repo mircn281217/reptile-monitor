@@ -8,19 +8,28 @@ or a --reprompt click) starts a new chunk.
 Every `redetect_every` frames the detector runs again. A tortoise box that
 overlaps no tracked animal becomes a candidate. In a terminal you are asked to
 accept or reject it on the spot; otherwise it is saved as pending for
-`review.py candidates`.
+`review.py candidates`. If the terminal is not interactive, those boxes are
+not saved as pending: the run stops and tells you to use a terminal.
+
+--seed-from DIR is for scripts/run_long.py. It starts this clip's first frame
+from the previous segment's last mask and last measured boxes, so the same
+animal IDs continue. A prompt on that first frame is ignored, because it would
+point at where the animal stood at the start of the video.
 
 If two IDs land on one animal (tracking.duplicate_max_overlap), overlap_mode
 decides what happens. "drop" marks the weaker ID not visible (lost) for the rest
 of the chunk. "reid" (src/reid.py) instead holds the weaker ID at its last
 measured box as inferred_overlap, and at each chunk start matches detector
 boxes to IDs that are held or lost (reid_min_iou, reid_max_dist_px) and
-re-prompts SAM 2 with the matched box.
+re-prompts SAM 2 with the matched box. After a longer absence the distance
+limit grows (reid_far_growth_px_per_s, reid_far_max_dist_px). A match past
+the near limit is position_status "reassigned_far", not "measured".
 
 Writes tracks.csv (frame, t_seconds, animal_id, cx, cy, area, x0, y0, x1, y1,
 visible, position_status), one PNG mask per frame (pixel value = animal_id),
 overlay images, and an overlay strip. position_status is "measured" (the mask
-saw the animal), "inferred_overlap" (reid mode only) or "lost".
+saw the animal), "inferred_overlap" (reid mode only), "reassigned_far"
+(a far guess) or "lost".
 """
 
 from __future__ import annotations
@@ -28,6 +37,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import csv
+import json
 import os
 import shutil
 import sys
@@ -43,7 +53,11 @@ from animals_io import (
     save_animals, save_candidates,
 )
 from detect import ROOT, Detector, frame_number, list_frames, load_config
-from reid import INFERRED_OVERLAP, hold_suppressed, match_boxes, row_box, update_last_measured
+from reid import (
+    INFERRED_OVERLAP, MEASURED, REASSIGNED_FAR, carried_boxes, drop_foreign_spots,
+    far_distance_limit, far_swap_pairs, hold_suppressed, mark_reassigned_far,
+    match_held_boxes, row_box, update_last_measured, write_last_measured,
+)
 
 COLUMNS = ["frame", "t_seconds", "animal_id", "cx", "cy", "area", "x0", "y0", "x1", "y1", "visible",
            "position_status"]
@@ -58,6 +72,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--config", type=Path, default=ROOT / "config.yaml", help="Path to config.yaml.")
     parser.add_argument("--work-dir", type=Path,
                         help="Read/write review files, tracks.csv, masks and overlays under DIR (for test runs).")
+    parser.add_argument("--seed-from", type=Path, metavar="DIR",
+                        help="Start at the first frame from DIR's last masks and tracks.csv "
+                             "(the previous segment). Used by scripts/run_long.py.")
     parser.add_argument("--start", type=int, metavar="FRAME",
                         help="Keep results before FRAME and re-track from FRAME, seeded with the saved masks there.")
     parser.add_argument("--reprompt", nargs=4, metavar=("FRAME", "ID", "X", "Y"),
@@ -198,6 +215,19 @@ class Run:
         self.reid = self.overlap_mode == "reid"
         self.last_measured: dict[int, dict] = {}
         self.held: set[int] = set()
+        # IDs matched past the near distance. Their rows stay reassigned_far.
+        self.far_assigned: set[int] = set()
+        # Pairs that were both far from their last position on the same frame.
+        self.swap_pairs: set[tuple[int, int]] = set()
+        # Seconds already missing at the first frame of this clip (previous segment).
+        self.missing_base_s: dict[int, float] = {}
+        # Frame in THIS clip of the last real measurement. Far guesses do not set it.
+        self.measured_here: dict[int, int] = {}
+        # Centre of the previous segment's last frame, when that frame was measured.
+        # Used only for this segment's first frame, so a jump across the cut can be dropped.
+        self.carried_measured: dict[int, tuple[float, float]] = {}
+        # LONG RUN: set by --seed-from. Left false for a normal clip.
+        self.seeded_from_previous = False
 
     # ------------------------------------------------------------------ setup
 
@@ -234,18 +264,80 @@ class Run:
         if self.reid and self.rows:
             for frame in sorted(self.rows):
                 update_last_measured(self.last_measured, self.rows[frame])
+                for row in self.rows[frame]:
+                    if row.get("position_status") == MEASURED:
+                        self.measured_here[int(row["animal_id"])] = frame
             self.held = {int(r["animal_id"]) for r in self.rows[max(self.rows)]
                          if r["position_status"] == INFERRED_OVERLAP}
         labels = np.array(Image.open(mask_path))
         return {int(i): labels == i for i in np.unique(labels) if i}
+
+    def load_previous_segment(self, prev: Path) -> dict[int, np.ndarray]:
+        """LONG RUN: seed frame 1 from the previous segment so IDs stay the same.
+
+        scripts/run_long.py passes --seed-from. The last mask seeds animals that
+        were visible. Last measured boxes are read from this folder and, when an
+        animal was not measured here, from earlier segments. Animal 2's palm box
+        from segment 1 is still known while tracking segment 7. Nothing here is
+        written back to the seed folder.
+        """
+        prev = prev.resolve()
+        tracks = prev / "tracks.csv"
+        if not tracks.exists():
+            raise SystemExit(f"--seed-from: no tracks.csv in {prev}")
+        rows_by_id: dict[int, list[dict]] = {}
+        with tracks.open(newline="") as handle:
+            for row in csv.DictReader(handle):
+                row.setdefault("position_status", "measured" if row["visible"] == "1" else "lost")
+                rows_by_id.setdefault(int(row["animal_id"]), []).append(row)
+        if not rows_by_id:
+            raise SystemExit(f"--seed-from: {tracks} has no rows")
+        last_frame = max(int(row["frame"]) for rows in rows_by_id.values() for row in rows)
+        mask_path = prev / "masks" / f"{last_frame:05d}.png"
+        if not mask_path.exists():
+            raise SystemExit(f"--seed-from: missing the last mask {mask_path}")
+        labels = np.array(Image.open(mask_path))
+        if labels.ndim != 2:
+            raise SystemExit(f"--seed-from: expected a one-channel mask, got shape {labels.shape}")
+        seeds = {int(i): labels == i for i in np.unique(labels) if i}
+        self.last_measured.update(carried_boxes(prev))
+        measured_here = {}
+        for animal_id, rows in rows_by_id.items():
+            rows.sort(key=lambda row: int(row["frame"]))
+            update_last_measured(measured_here, rows)
+            if rows[-1]["position_status"] == INFERRED_OVERLAP:
+                self.held.add(animal_id)
+            if rows[-1].get("position_status") == MEASURED and rows[-1].get("cx") not in ("", None):
+                self.carried_measured[animal_id] = (float(rows[-1]["cx"]), float(rows[-1]["cy"]))
+        for animal_id in self.last_measured:
+            if animal_id in measured_here:
+                gap = last_frame - int(measured_here[animal_id]["frame"])
+            else:
+                # Not measured in the seed segment. The box is from an earlier one.
+                gap = last_frame
+            self.missing_base_s[animal_id] = max(0.0, gap) / self.fps
+        older = sorted(animal_id for animal_id in self.last_measured if animal_id not in measured_here)
+        self.seeded_from_previous = True
+        print(f"seeded from {prev.name}: mask {mask_path.name}, "
+              f"visible IDs {sorted(seeds)}, held {sorted(self.held)}")
+        print(f"  last measured boxes: {sorted(self.last_measured)}; from earlier segments: {older}")
+        return seeds
 
     # ------------------------------------------------------------- tracking
 
     def run(self) -> None:
         if not self.paths["animals"].exists():
             raise SystemExit(f"No {self.paths['animals']}. Run: python src/review.py first-frame")
+        seed_from = getattr(self.args, "seed_from", None)
+        if seed_from and (self.args.reprompt or self.args.start):
+            # Checked before --reprompt writes, so a bad combination does not change animals.json.
+            raise SystemExit("--seed-from starts a new segment at its first frame. "
+                             "Do not combine it with --start or --reprompt.")
         start = self.apply_reprompt() if self.args.reprompt else (self.args.start or self.numbers[0])
-        seeds = self.load_kept(start) if start != self.numbers[0] else {}
+        if seed_from:
+            seeds = self.load_previous_segment(Path(seed_from))
+        else:
+            seeds = self.load_kept(start) if start != self.numbers[0] else {}
         self.drop_stale_candidates(start)
 
         print(f"SAM 2 device: {self.device}   frames {start}..{self.numbers[-1]}   fps {self.fps}")
@@ -266,12 +358,21 @@ class Run:
                 break
         print(f"tracked in {time.time() - began:.0f}s")
         self.write_tracks()
+        self.write_reid_flags()
         self.write_overlays(start)
 
     def run_chunk(self, s: int, e: int, seeds: dict[int, np.ndarray], animals: dict):
         first = first_frames(animals)
         ids = animal_ids(animals)
         prompts = {p["animal_id"]: p for p in animals["prompts"] if p["frame"] == s}
+        # LONG RUN: --seed-from. Drop prompts on the first frame so SAM 2 follows
+        # the previous segment's masks instead of the old click positions.
+        if self.seeded_from_previous and s == self.numbers[0] and prompts:
+            print("  starting from the previous segment's masks; frame 1 prompts are not used")
+            prompts = {}
+        for animal_id, prompt in prompts.items():
+            if prompt.get("source") == REASSIGNED_FAR:
+                self.far_assigned.add(int(animal_id))
         chunk = self.frames[self.index[s]: self.index[e] + 1]
         t0 = time.time()
 
@@ -323,7 +424,11 @@ class Run:
                             print(f"\n  frame {frame}: animal {lost} is on the same animal as {kept}; "
                                   f"marking {lost} not visible. If this animal is really {lost}, run "
                                   f"--reprompt {frame} {lost} X Y with X Y on it")
-                    self.save_frame(frame, labels, ids)
+                    if self.save_frame(frame, labels, ids):
+                        # The mask jumped onto another animal. Stop so the next chunk
+                        # is not seeded from that mask.
+                        stop_at = frame
+                        break
                     if self.redetect_due(frame, s) and self.check_new_animals(frame, labels):
                         stop_at = frame
                         break
@@ -334,15 +439,54 @@ class Run:
         print(f"chunk {s}..{end}: tracked {tracked}, visible at {end}: {visible} ({time.time() - t0:.0f}s)")
         return stop_at, {int(i): labels == i for i in visible}
 
-    def save_frame(self, frame: int, labels: np.ndarray, ids: list[int]) -> None:
-        Image.fromarray(labels).save(self.paths["masks"] / f"{frame:05d}.png", optimize=True)
+    def save_frame(self, frame: int, labels: np.ndarray, ids: list[int]) -> bool:
+        """Write one frame. True when a mask was dropped and the chunk should restart.
+
+        A row is dropped only when the previous frame was measured, the centre
+        jumped farther than drop_step_px, and it landed inside another animal's
+        last measured box. The 150 px identity warning is separate and does not
+        drop a row. A walker who arrives in small steps is kept. The dropped row
+        is lost, its pixels are cleared, and last_measured is not moved.
+        """
         rows = rows_for_frame(frame, self.t_seconds(frame), labels, ids)
+        restart = False
         if self.reid:
+            limit = float(self.tracking.get("drop_step_px", 400))
+            dropped = drop_foreign_spots(rows, self.last_measured,
+                                         self.previous_measured(frame), limit)
+            for animal_id, other in dropped:
+                labels[labels == animal_id] = 0
+                print(f"  frame {frame}: animal {animal_id} jumped onto animal {other}'s "
+                      f"last measured box; not keeping it")
+            restart = bool(dropped)
+            # A far guess is not a measurement, so it must not update the last measured box.
+            rows = [mark_reassigned_far(row) if int(row["animal_id"]) in self.far_assigned
+                    and row["position_status"] == MEASURED else row for row in rows]
             update_last_measured(self.last_measured, rows)
-            self.held -= {r["animal_id"] for r in rows if r["position_status"] == "measured"}
+            for row in rows:
+                if row["position_status"] == MEASURED:
+                    self.measured_here[int(row["animal_id"])] = frame
+            self.held -= {int(r["animal_id"]) for r in rows if r["position_status"] == MEASURED}
+            for animal_id in self.far_assigned:
+                self.held.discard(animal_id)
             rows = [hold_suppressed(r, self.last_measured.get(r["animal_id"])) if r["animal_id"] in self.held
                     else r for r in rows]
+        Image.fromarray(labels).save(self.paths["masks"] / f"{frame:05d}.png", optimize=True)
         self.rows[frame] = rows
+        return restart
+
+    def previous_measured(self, frame: int) -> dict[int, tuple[float, float]]:
+        """Centres from the previous frame, and only where that frame was measured."""
+        found = {}
+        earlier = self.rows.get(frame - 1)
+        if earlier:
+            for row in earlier:
+                if row.get("position_status") == MEASURED and row.get("cx") not in ("", None):
+                    found[int(row["animal_id"])] = (float(row["cx"]), float(row["cy"]))
+            return found
+        if frame == self.numbers[0]:
+            return dict(self.carried_measured)
+        return found
 
     # ------------------------------------------------------------- reid mode
 
@@ -371,17 +515,71 @@ class Run:
             return {}
         image = Image.open(self.frames[self.index[s]]).convert("RGB")
         boxes = [b["box_xyxy"] for b in self.get_detector().animals(image)]
-        pairs = match_boxes(boxes, known, float(self.tracking["reid_min_iou"]),
-                            float(self.tracking["reid_max_dist_px"]))
-        matched = {i: boxes[pairs[i]] for i in need if i in pairs}
+        visible = {i: known[i] for i in known if i not in need}
+        held = {i: known[i] for i in need}
+        limits = {i: self.far_limit(i, s) for i in need}
+        near, far, qualified = match_held_boxes(
+            boxes, held, visible, limits,
+            float(self.tracking["reid_max_dist_px"]), float(self.tracking["reid_min_iou"]))
+        self.note_swaps(near, qualified)
+        for animal_id in near:
+            self.far_assigned.discard(animal_id)
+        for animal_id in far:
+            self.far_assigned.add(animal_id)
+        matched = {i: boxes[index] for i, index in {**near, **far}.items()}
         for animal_id in need:
             state = "held" if animal_id in self.held else "lost"
-            if animal_id in matched:
+            if animal_id in far:
+                print(f"  frame {s}: {state} animal {animal_id} reassigned_far to detector box "
+                      f"{[round(v) for v in matched[animal_id]]} "
+                      f"({qualified[animal_id]:.0f} px, limit {limits[animal_id]:.0f} px, "
+                      f"missing {self.missing_seconds(animal_id, s):.0f}s)")
+            elif animal_id in matched:
                 print(f"  frame {s}: {state} animal {animal_id} matched detector box "
                       f"{[round(v) for v in matched[animal_id]]}; tracking it again")
             else:
                 print(f"  frame {s}: {state} animal {animal_id}: no detector box matched")
         return matched
+
+    def missing_seconds(self, animal_id: int, frame: int) -> float:
+        """How long this animal has gone without a measured row, in seconds."""
+        if animal_id in self.measured_here:
+            return max(0.0, (frame - self.measured_here[animal_id]) / self.fps)
+        base = self.missing_base_s.get(animal_id, 0.0)
+        return base + (frame - self.numbers[0]) / self.fps
+
+    def far_limit(self, animal_id: int, frame: int) -> float:
+        return far_distance_limit(
+            self.missing_seconds(animal_id, frame),
+            float(self.tracking["reid_max_dist_px"]),
+            float(self.tracking.get("reid_far_growth_px_per_s", 10)),
+            float(self.tracking.get("reid_far_max_dist_px", 1000)),
+        )
+
+    def note_swaps(self, near: dict[int, int], qualified: dict[int, float]) -> None:
+        for pair in far_swap_pairs(qualified, near):
+            if pair in self.swap_pairs:
+                continue
+            self.swap_pairs.add(pair)
+            print(f"  warning: animal {pair[0]} and animal {pair[1]} were both far from where "
+                  f"they were last seen, so this pair could have swapped")
+
+    def add_box_prompt(self, animals: dict, frame: int, animal_id: int, box: list[float], far: bool) -> None:
+        """Point an existing ID at a detector box. Does not create an ID."""
+        animals["prompts"] = [p for p in animals["prompts"]
+                              if not (int(p["animal_id"]) == animal_id and int(p["frame"]) == frame)]
+        animals["prompts"].append({
+            "animal_id": animal_id, "frame": frame,
+            "box_xyxy": [float(v) for v in box],
+            "source": REASSIGNED_FAR if far else "reid",
+        })
+        rounded = [round(v) for v in box]
+        if far:
+            self.far_assigned.add(animal_id)
+            print(f"  frame {frame}: animal {animal_id} reassigned_far to detector box {rounded}")
+        else:
+            self.far_assigned.discard(animal_id)
+            print(f"  frame {frame}: animal {animal_id} matched detector box {rounded}; tracking it again")
 
     def get_detector(self) -> Detector:
         if self.detector is None:
@@ -401,6 +599,47 @@ class Run:
                                     if c["status"] != "pending" or c["frame"] < start]
         save_candidates(self.paths["candidates"], candidates)
 
+    def try_reassign(self, frame: int, labels: np.ndarray, tracked: dict[int, list[float]],
+                     detections: list[dict]) -> bool:
+        """Give a free detector box to a held or lost ID. True if the chunk should restart.
+
+        Does not create an animal ID. A box whose centre is already on a visible
+        mask is left for that animal.
+        """
+        if not self.reid or not self.last_measured:
+            return False
+        held = {}
+        limits = {}
+        for animal_id, last in self.last_measured.items():
+            if animal_id in tracked:
+                continue
+            held[animal_id] = row_box(last)
+            limits[animal_id] = self.far_limit(animal_id, frame)
+        if not held:
+            return False
+        boxes = []
+        for det in detections:
+            b = det["box_xyxy"]
+            cx, cy = int((b[0] + b[2]) / 2), int((b[1] + b[3]) / 2)
+            cy = min(max(cy, 0), labels.shape[0] - 1)
+            cx = min(max(cx, 0), labels.shape[1] - 1)
+            if labels[cy, cx]:
+                continue
+            boxes.append(b)
+        near, far, qualified = match_held_boxes(
+            boxes, held, tracked, limits,
+            float(self.tracking["reid_max_dist_px"]), float(self.tracking["reid_min_iou"]))
+        self.note_swaps(near, qualified)
+        if not near and not far:
+            return False
+        animals = load_animals(self.paths["animals"])
+        for animal_id, index in near.items():
+            self.add_box_prompt(animals, frame, animal_id, boxes[index], far=False)
+        for animal_id, index in far.items():
+            self.add_box_prompt(animals, frame, animal_id, boxes[index], far=True)
+        save_animals(self.paths["animals"], animals)
+        return True
+
     def check_new_animals(self, frame: int, labels: np.ndarray) -> bool:
         """Propose detector boxes away from every tracked animal. True if one was accepted now."""
         if self.detector is None:
@@ -408,11 +647,15 @@ class Run:
             self.detector = Detector(self.config)
         image = Image.open(self.frames[self.index[frame]]).convert("RGB")
         tracked = mask_boxes(labels)
+        detections = self.detector.animals(image)
+        # Held or lost IDs get a chance at these boxes before they are offered as new animals.
+        if self.try_reassign(frame, labels, tracked, detections):
+            return True
         candidates = load_candidates(self.paths["candidates"])
         known = candidates["candidates"]
         max_iou = float(self.tracking["candidate_max_iou"])
         found = []
-        for box in self.detector.animals(image):
+        for box in detections:
             b = box["box_xyxy"]
             cx, cy = int((b[0] + b[2]) / 2), int((b[1] + b[3]) / 2)
             if labels[min(cy, labels.shape[0] - 1), min(cx, labels.shape[1] - 1)]:
@@ -424,8 +667,15 @@ class Run:
                 continue
             candidate = {"candidate_id": f"f{frame:05d}_{len(found) + 1}", "frame": frame,
                          "box_xyxy": b, "score": box["score"], "status": "pending", "animal_id": None}
-            known.append(candidate)
             found.append(candidate)
+        # LONG RUN: a non-interactive terminal must not leave these boxes pending.
+        if found and not sys.stdin.isatty():
+            print("This terminal is not interactive, so these detector boxes were not left pending:")
+            for c in found:
+                print(f"  frame {c['frame']}, score {c['score']:.2f}, "
+                      f"box {[round(v) for v in c['box_xyxy']]}")
+            raise SystemExit("Run the same command in a terminal so you can accept or reject each box.")
+        known.extend(found)
         save_candidates(self.paths["candidates"], candidates)
         for c in found:
             print(f"  candidate {c['candidate_id']}: frame {frame}, score {c['score']:.2f}, "
@@ -473,6 +723,18 @@ class Run:
                         "cx": "", "cy": "", "area": 0, "x0": "", "y0": "", "x1": "", "y1": "", "visible": 0,
                         "position_status": "lost"})
         print(f"wrote {path} ({len(self.rows)} frames x {len(ids)} animals)")
+        if self.reid:
+            saved = write_last_measured(path.parent, self.last_measured)
+            print(f"wrote {saved.name} for the next segment "
+                  f"({sorted(self.last_measured)})")
+
+    def write_reid_flags(self) -> None:
+        """Pairs that could have swapped. Empty when reid did not see that case."""
+        if not self.reid:
+            return
+        path = self.paths["tracks"].parent / "reid_flags.json"
+        payload = {"swap_pairs": [list(pair) for pair in sorted(self.swap_pairs)]}
+        path.write_text(json.dumps(payload, indent=2) + "\n")
 
     def write_overlays(self, start: int) -> None:
         out = self.paths["overlays"]

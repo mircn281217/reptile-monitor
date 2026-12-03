@@ -59,11 +59,54 @@ tracking:
   min_visible_area: 300   # mask pixels; smaller masks are written as not visible
   duplicate_max_overlap: 0.5  # two IDs whose masks overlap more than this (share of the smaller mask) are one animal
   overlap_mode: drop      # drop: the weaker duplicate ID is marked lost. reid: held at its last measured box (inferred_overlap)
-  # reid mode only. Untuned starting guesses: a detector box can be re-matched to a held or lost ID
+  # reid mode only. A detector box can be re-matched to a held or lost ID
   # if its IoU with the ID's last known box is at least reid_min_iou, or the box centres are within reid_max_dist_px.
+  # 150 px is about one shell. That stays the near limit: a match inside it can still be measured.
   reid_min_iou: 0.1
   reid_max_dist_px: 150
+  # Once an animal is missing, the allowed distance grows by this many pixels per second,
+  # and stops at reid_far_max_dist_px. A match past 150 px is position_status reassigned_far,
+  # not a measurement.
+  # 10 px/s: in segment 2 the first clear box for animal 3 is 178 px from its last centre,
+  # which 150 px misses. 10 px/s clears 178 px after a few seconds (limit = 150 + 10 * seconds).
+  # Cap 1000 px. After two minutes the uncapped limit would be 1350 px, wider than we want.
+  # Animal 2's segment 2 boxes are about 630-690 px away after more than two minutes, and
+  # animal 3's later boxes are about 850-920 px from the left edge. 1000 covers those.
+  # The same left-edge box is 1361 px from animal 2, so the cap does not give it to animal 2.
+  reid_far_growth_px_per_s: 10
+  reid_far_max_dist_px: 1000
   review_dir: out/review  # animals.json, candidates.json, review images
   tracks_path: out/tracks.csv
   masks_dir: out/masks    # one PNG per frame, pixel value = animal_id, 0 = background
   track_overlays_dir: out/track_overlays
+
+# Long video (scripts/run_long.py). The file is source_video above.
+# Frames go to data/long/ and results to out/long/. Both stay local (gitignored).
+# A copy named config_long.yaml is also gitignored if you want a private override:
+#   python scripts/run_long.py --config config_long.yaml
+long:
+  segment_seconds: 120          # one segment is 2 minutes, same as clip 1 and clip 2
+  frames_root: data/long
+  out_root: out/long
+  zones: data/zones.json
+  # Every segment, including segment 1. Segment 1 still asks you to confirm the animals.
+  overlap_mode: reid
+  # Last frame of one segment to the first frame of the next. Farther than this
+  # is flagged as a possible ID swap. Starting guess. Tracks are not changed.
+  id_jump_px: 200
+  # Warning only. Inside a segment, list a centre that moves farther than this
+  # in one frame under identity frames in segment_report.csv.
+  # 5,139 measured one-frame steps in this video: the 99th percentile is 84 px.
+  # A margin of 66 px makes the limit 150 px, one shell, same as reid_max_dist_px.
+  # A step of exactly 150 px is not flagged. This does not drop a position.
+  # Steps of 176-219 px in this video are the palm box wobbling, not a swap.
+  max_step_px: 150
+  # Drop a measured position only when the previous frame was measured, the step
+  # is larger than this, and the new centre lands inside another animal's last
+  # measured box. 400 px is past the palm-box wobble. The one real swap in this
+  # video is 790 px (segment 7, frame 98, 817 s). A step of exactly 400 px is kept.
+  drop_step_px: 400
+  # Warn when an animal is lost on more than this share of a segment. 0.2 means 20%.
+  lost_warn_fraction: 0.2
+  # Time estimate only. seg_001 on this Mac took 134 s for 120 frames (about 1.1 s/frame).
+  seconds_per_frame: 1.2
