@@ -209,6 +209,28 @@ Limits:
 - **No hand-coded key** was made for any snake clip, so there is no accuracy number.
 - The papers read for snake behavior (hognose snakes in two habitats, an emerald tree boa, bearded dragons) use hand coding and time budgets with hiding versus exposed and activity categories. This tool's seen versus hidden time lines up with that idea. It has not been checked against them.
 
+## Long video (49 minutes, three tortoises, one fixed camera)
+
+`scripts/run_long.py` cuts one long video into 2-minute segments (1 frame per second) and tracks them in order. The first segment asks you to confirm the animals. Later segments start from the last masks of the one before. `scripts/long_report.py` makes activity, walk/rest bouts, distance, zone visits and path figures. `scripts/make_live_video.py` makes a time-lapse video with the numbers filling in. Footage and results stay on the local computer.
+
+Run on the full 2,948 s video, no training:
+
+| Animal | What the tool measured |
+|---|---|
+| 1 (sitting tortoise) | measured for all 2,948 s, always at the same spot |
+| 3 (the walker) | walking 1,579 s and still 202 s (measured); 508 s matched far (box on the walker, no zone or speed counted); 659 s not visible. Distance at least 48,416 px, median speed 27 px/s |
+| 2 (tortoise behind palm leaves) | measured for only 454 s (segment 1 and segments 22-25) |
+
+Blind spot-check (40 frames judged by eye without seeing the tool's answers): the box was on the walker in 21 of 23 random frames and 10 of 10 matched-far frames. When the tool measured, zone agreed in 12 of 14 frames and movement in 14 of 14. Samples are small, so this says "looks right", not a tight number. Matched-far rows are never given a zone or a state, so strict scoring marks them as disagreeing. That is by design.
+
+Limits found on this video:
+
+- **ID 2 is not tracked.** A tortoise sits behind palm leaves for most of the video. SAM 2 lost it in segment 1 and the detector sees it in only a few frames. A person looked at its spot once a minute for all 49 minutes and confirmed the same tortoise stays there from about 07:00 to the end. That time is reported as "human-confirmed still", never as measured (`out/id2_check/human_confirmed.json`, local only).
+- **Manual seed does not fix it.** An optional human click for one missing animal exists (`--manual-seed`, off by default). On segment 3 the mask started on the palm tortoise, then drifted onto the leaves and then onto the walker, so it was not used. A wrong measured position is worse than a lost one.
+- **ID swaps are possible between look-alike tortoises.** One real swap (817 s) was fixed with a drop rule (a measured jump over 400 px that lands on another animal's last box is dropped). Segment 22 (about 2,521-2,640 s) is still uncertain: ID 3 can sit on the wrong tortoise for a few seconds, marked inferred and not counted.
+- **Walking time is slightly undercounted.** The tool had no position on some frames where the walker was visible.
+- Distances are pixels, not cm, and a lower bound at 1 frame per second. One video and one person scored it.
+
 ## Not done yet
 
-Fixing the ID merge: `overlap_mode: reid` keeps a hidden animal's ID and labels its frames `inferred_overlap`, but the step that re-prompts SAM 2 from a matched detector box has only run in unit tests, not on real frames, and the ID merge on clip 2 has not been re-run. A held animal stays held until it is measured again, so it would also hold an animal that really walked away (labelled as a guess). Third clip for a clean held-out test. Pixel-to-centimetre calibration, a second human coder, more clips, an automatic check for the mask-jump problem, and the optional video-AI search layer (never to touch the measurements).
+Fixing the ID merge: `overlap_mode: reid` keeps a hidden animal's ID and labels its frames `inferred_overlap`, and it has now run on the 49-minute video (see above). The ID merge on clip 2 has not been re-run with it. A held animal stays held until it is measured again, so it would also hold an animal that really walked away (labelled as a guess). Third clip for a clean held-out test. Pixel-to-centimetre calibration, a second human coder, more clips, an automatic check for the mask-jump problem, and the optional video-AI search layer (never to touch the measurements).
