@@ -31,6 +31,9 @@ PANEL = (30, 36, 46)
 INK = (232, 235, 240)
 MUTED = (150, 160, 175)
 LINE = (60, 68, 82)
+CARD = (40, 47, 59)       # animal cards
+CELL = (30, 36, 46)       # empty timeline cells
+NOTSEEN = (70, 76, 88)    # "not seen" colour
 ID_COLOR = {1: (0, 114, 178), 2: (0, 158, 115), 3: (213, 94, 0)}   # colour-blind safe
 STATE_COLOR = {
     "walking": (213, 94, 0),
@@ -83,7 +86,13 @@ def main():
                          "Held frames inside a period are drawn as CONFIRMED. Never counted as measured.")
     ap.add_argument("--out", default="out/progress/15_live_tracker_30s.mp4")
     ap.add_argument("--zones", default="data/zones.json")
+    ap.add_argument("--theme", choices=["light", "dark"], default="light", help="colour of the side panel and timeline")
     args = ap.parse_args()
+    global BG, PANEL, INK, MUTED, LINE, CARD, CELL, NOTSEEN
+    if args.theme == "light":
+        BG, PANEL, INK, MUTED, LINE = (246, 247, 250), (238, 241, 246), (22, 28, 38), (92, 102, 118), (205, 211, 221)
+        CARD, CELL, NOTSEEN = (255, 255, 255), (226, 231, 238), (178, 186, 198)
+        STATE_COLOR["not_visible"] = NOTSEEN
 
     long_dir = Path(args.long_dir)
     tracks = {}
@@ -295,7 +304,7 @@ def main():
             c = cls(f, a)
             zone = states.get((f, a), {}).get("zone", "")
             tw_, ts_, dist, conf_ = totals[i][a]
-            d.rounded_rectangle([PANEL_X + 18, y, W - 18, y + 190], radius=12, fill=(40, 47, 59), outline=LINE)
+            d.rounded_rectangle([PANEL_X + 18, y, W - 18, y + 190], radius=12, fill=CARD, outline=LINE)
             d.rectangle([PANEL_X + 18, y + 6, PANEL_X + 26, y + 184], fill=ID_COLOR[a])
             d.text((PANEL_X + 44, y + 12), f"Animal {a}", font=f_h, fill=INK)
             names = {"walking": "WALKING", "stationary": "STILL", "not_visible": "NOT SEEN",
@@ -328,7 +337,7 @@ def main():
         for r_i, a in enumerate(rows_a):
             ry = strip_top + r_i * row_h
             d.text((24, ry + 10), f"Animal {a}", font=f_m, fill=ID_COLOR[a])
-            d.rectangle([sx0, ry, sx1, ry + row_h - 10], fill=(30, 36, 46))
+            d.rectangle([sx0, ry, sx1, ry + row_h - 10], fill=CELL)
             for k in range(i + 1):
                 c = cls(window[k], a)
                 x_a = sx0 + k * cell
@@ -336,11 +345,11 @@ def main():
         # zone row for the chosen animal
         ry = strip_top + len(rows_a) * row_h
         d.text((24, ry + 10), f"Zone (A{args.animal})", font=f_m, fill=MUTED)
-        d.rectangle([sx0, ry, sx1, ry + row_h - 10], fill=(30, 36, 46))
+        d.rectangle([sx0, ry, sx1, ry + row_h - 10], fill=CELL)
         for k in range(i + 1):
             c = cls(window[k], args.animal)
             z = states.get((window[k], args.animal), {}).get("zone", "")
-            col = ZONE_COLOR.get(z, (70, 76, 88)) if c in ("walking", "stationary") else (70, 76, 88)
+            col = ZONE_COLOR.get(z, NOTSEEN) if c in ("walking", "stationary") else NOTSEEN
             x_a = sx0 + k * cell
             d.rectangle([x_a, ry, x_a + max(cell, 1.5), ry + row_h - 10], fill=col)
         # playhead
