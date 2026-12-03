@@ -38,6 +38,8 @@ STATE_COLOR = {
     "not_visible": (70, 76, 88),
     "matched_far": (230, 159, 0),
     "inferred": (160, 120, 200),
+    "held": (120, 175, 170),
+    "confirmed": (40, 190, 120),
 }
 ZONE_COLOR = {"lamp_left": (230, 159, 0), "lamp_right": (204, 121, 167), "outside": (110, 120, 135)}
 
@@ -73,6 +75,12 @@ def main():
     ap.add_argument("--fps", type=int, default=10, help="output frames per second (10 = 10x time-lapse)")
     ap.add_argument("--min-step-px", type=float, default=3.0)
     ap.add_argument("--trail", type=int, default=45, help="seconds of path trail")
+    ap.add_argument("--hold-ids", default="",
+                    help="comma list of animal ids to draw as HELD at their last measured box while they are not seen "
+                         "(assumed still, dashed, never counted). Example: --hold-ids 2")
+    ap.add_argument("--confirmed", default="",
+                    help="json of human-confirmed still periods (see out/id2_check/human_confirmed.json). "
+                         "Held frames inside a period are drawn as CONFIRMED. Never counted as measured.")
     ap.add_argument("--out", default="out/progress/15_live_tracker_30s.mp4")
     ap.add_argument("--zones", default="data/zones.json")
     args = ap.parse_args()
@@ -99,8 +107,33 @@ def main():
     except Exception:
         pass
 
+    hold_ids = {int(x) for x in args.hold_ids.split(",") if x.strip()}
+    held = {}   # (frame, id) -> (x0, y0, x1, y1) in full-frame pixels, last measured box of that animal
+    for a in hold_ids:
+        last = None
+        for f in all_frames:
+            if f > window[-1]:
+                break
+            t = tracks.get((f, a))
+            if t and t["position_status"] == "measured" and t["x0"] and t["visible"] == "1":
+                last = tuple(float(t[k]) for k in ("x0", "y0", "x1", "y1"))
+            elif f >= window[0] and last is not None:
+                held[(f, a)] = last
+
+    confirmed = {}
+    if args.confirmed:
+        import json as _json
+        confirmed = {int(k): v for k, v in _json.load(open(args.confirmed)).items()}
+
     def cls(f, a):
         """tool class for one animal at one frame"""
+        if (f, a) in held:
+            t0_ = tracks.get((f, a))
+            if t0_ is None or t0_["position_status"] in ("lost",) or not t0_["x0"]:
+                c_ = confirmed.get(a)
+                if c_ and c_["from_s"] <= f - 1 <= c_["to_s"]:
+                    return "confirmed"
+                return "held"
         t = tracks.get((f, a))
         if t is None:
             return "not_visible"
@@ -113,7 +146,7 @@ def main():
         return s if s in ("walking", "stationary") else "not_visible"
 
     # precompute classes and running totals
-    run = {a: {"walking": 0, "stationary": 0, "dist": 0.0, "prev": None} for a in ids}
+    run = {a: {"walking": 0, "stationary": 0, "dist": 0.0, "prev": None, "confirmed": 0} for a in ids}
     totals = []   # per window index: dict a -> (walk, still, dist)
     for f in window:
         row = {}
@@ -124,6 +157,8 @@ def main():
                 run[a]["walking"] += 1
             elif c == "stationary":
                 run[a]["stationary"] += 1
+            elif c == "confirmed":
+                run[a]["confirmed"] += 1
             if t and t["position_status"] == "measured" and t["cx"]:
                 p = (float(t["cx"]), float(t["cy"]))
                 if run[a]["prev"] is not None:
@@ -133,7 +168,7 @@ def main():
                 run[a]["prev"] = p
             else:
                 run[a]["prev"] = None
-            row[a] = (run[a]["walking"], run[a]["stationary"], run[a]["dist"])
+            row[a] = (run[a]["walking"], run[a]["stationary"], run[a]["dist"], run[a]["confirmed"])
         totals.append(row)
 
     f_title = find_font(34, True)
@@ -216,27 +251,33 @@ def main():
         for a in ids:
             t = tracks.get((f, a))
             c = cls(f, a)
-            if not t or not t["x0"] or c == "not_visible":
-                continue
-            x0, y0, x1, y1 = [float(t[k]) * scale for k in ("x0", "y0", "x1", "y1")]
-            if c in ("matched_far", "inferred"):
+            if c in ("held", "confirmed"):
+                x0, y0, x1, y1 = [v * scale for v in held[(f, a)]]
+            else:
+                if not t or not t["x0"] or c == "not_visible":
+                    continue
+                x0, y0, x1, y1 = [float(t[k]) * scale for k in ("x0", "y0", "x1", "y1")]
+            if c in ("matched_far", "inferred", "held", "confirmed"):
                 col = STATE_COLOR[c]
                 # dashed box so it never looks like a measurement
                 for (ax, ay, bx, by) in [(x0, y0, x1, y0), (x1, y0, x1, y1), (x1, y1, x0, y1), (x0, y1, x0, y0)]:
                     L = math.hypot(bx - ax, by - ay)
-                    steps = int(L // 14)
+                    steps = int(L // 8)
                     for s_ in range(0, steps, 2):
                         u0, u1 = s_ / max(steps, 1), min((s_ + 1) / max(steps, 1), 1)
                         d.line([(ax + (bx - ax) * u0, ay + (by - ay) * u0), (ax + (bx - ax) * u1, ay + (by - ay) * u1)],
                                fill=col, width=3)
-                label = f"ID {a}  " + ("matched far (not counted)" if c == "matched_far" else "inferred (not counted)")
+                label = f"ID {a}  " + {"matched_far": "matched far (not counted)", "inferred": "inferred (not counted)",
+                                       "held": "held, assumed still (not counted)",
+                                       "confirmed": "human-confirmed still (not measured)"}[c]
             else:
                 col = ID_COLOR[a]
                 d.rectangle([x0, y0, x1, y1], outline=col, width=4)
                 label = f"ID {a}"
             tw = d.textlength(label, font=f_m)
-            d.rectangle([x0, y0 - 30, x0 + tw + 12, y0], fill=col)
-            d.text((x0 + 6, y0 - 28), label, font=f_m, fill=(255, 255, 255))
+            lx = max(0, min(x0, VID_W - tw - 14))
+            d.rectangle([lx, y0 - 30, lx + tw + 12, y0], fill=col)
+            d.text((lx + 6, y0 - 28), label, font=f_m, fill=(255, 255, 255))
 
         # video overlays: clock + mode
         d.rectangle([0, 0, 520, 52], fill=(0, 0, 0, 150))
@@ -253,12 +294,12 @@ def main():
         for a in ids:
             c = cls(f, a)
             zone = states.get((f, a), {}).get("zone", "")
-            tw_, ts_, dist = totals[i][a]
+            tw_, ts_, dist, conf_ = totals[i][a]
             d.rounded_rectangle([PANEL_X + 18, y, W - 18, y + 190], radius=12, fill=(40, 47, 59), outline=LINE)
             d.rectangle([PANEL_X + 18, y + 6, PANEL_X + 26, y + 184], fill=ID_COLOR[a])
             d.text((PANEL_X + 44, y + 12), f"Animal {a}", font=f_h, fill=INK)
             names = {"walking": "WALKING", "stationary": "STILL", "not_visible": "NOT SEEN",
-                     "matched_far": "MATCHED FAR", "inferred": "INFERRED"}
+                     "matched_far": "MATCHED FAR", "inferred": "INFERRED", "held": "HELD", "confirmed": "CONFIRMED"}
             chip = names[c]
             cw = d.textlength(chip, font=f_m) + 24
             d.rounded_rectangle([W - 36 - cw, y + 12, W - 36, y + 46], radius=17, fill=STATE_COLOR[c])
@@ -267,7 +308,10 @@ def main():
             d.text((PANEL_X + 44, y + 60), f"zone: {shown_zone}", font=f_m, fill=INK)
             d.text((PANEL_X + 44, y + 94), f"walking {tw_} s    still {ts_} s", font=f_m, fill=INK)
             d.text((PANEL_X + 44, y + 128), f"distance {dist:,.0f} px", font=f_m, fill=INK)
-            d.text((PANEL_X + 44, y + 158), "measured frames only, since start", font=f_s, fill=MUTED)
+            if conf_ > 0:
+                d.text((PANEL_X + 44, y + 158), f"human-confirmed still {conf_} s (not measured)", font=f_s, fill=STATE_COLOR["confirmed"])
+            else:
+                d.text((PANEL_X + 44, y + 158), "measured frames only, since start", font=f_s, fill=MUTED)
             y += 205
 
         # bottom strip: timeline filled up to now
@@ -276,7 +320,7 @@ def main():
         d.text((24, STRIP_Y + 12), "Timeline (fills in live)", font=f_h, fill=INK)
         legend_x = 520
         for key, label in (("walking", "walking"), ("stationary", "still"), ("matched_far", "matched far"),
-                           ("inferred", "inferred"), ("not_visible", "not seen")):
+                           ("inferred", "inferred"), ("held", "held (assumed)"), ("confirmed", "human-confirmed"), ("not_visible", "not seen")):
             d.rectangle([legend_x, STRIP_Y + 16, legend_x + 20, STRIP_Y + 36], fill=STATE_COLOR[key])
             d.text((legend_x + 28, STRIP_Y + 12), label, font=f_m, fill=MUTED)
             legend_x += 38 + int(d.textlength(label, font=f_m)) + 22

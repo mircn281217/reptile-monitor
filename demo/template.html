@@ -79,6 +79,14 @@ footer{margin-top:40px;color:var(--muted);font-size:13px;border-top:1px solid va
   <span class="seg" role="group" aria-label="View"><button id="vKeeper" aria-pressed="true">Keeper view</button><button id="vMethods" aria-pressed="false">Methods view</button></span>
   <button id="themeBtn" aria-label="Switch colour theme">Theme</button></div>
 
+<section id="liveDemo">
+<h2>Live tracker demo (time-lapse)</h2>
+<div class="card">
+  <video id="liveVid" controls muted loop playsinline preload="metadata" style="width:100%;border-radius:6px;background:#000" src="live_tracker_30s.mp4" onerror="document.getElementById('liveDemo').style.display='none'"></video>
+  <p class="sub" style="margin:8px 0 0">30 seconds = 5 minutes of real video (10x). Boxes, states, zones, distance and the timeline all come from the measured tracks. Dashed boxes are never counted as measured time. Pixels, not cm. This clip shows real zoo footage, so it stays on this computer and is not part of the shareable page.</p>
+</div>
+</section>
+
 <h2>How it works</h2>
 <div class="steps">
   <div class="step"><b>1. Detect</b>A pretrained model (Grounding DINO) boxes animals from a text prompt such as "tortoise".<code>python src/detect.py</code></div>
