@@ -28,7 +28,56 @@ MEASURED = "measured"
 INFERRED_OVERLAP = "inferred_overlap"
 REASSIGNED_FAR = "reassigned_far"
 LOST = "lost"
+MANUAL_SEED = "manual_seed"
 POSITION_FIELDS = ("cx", "cy", "x0", "y0", "x1", "y1")
+
+
+def add_manual_seed_prompt(animals: dict, animal_id: int, frame: int,
+                           points: list[tuple[float, float]]) -> dict:
+    """Clicks for one existing ID. Every other prompt is left unchanged."""
+    known = {int(item["animal_id"]) for item in animals.get("prompts", [])}
+    if animal_id not in known:
+        raise ValueError(f"animal {animal_id} is not one of the confirmed IDs {sorted(known)}.")
+    if not points:
+        raise ValueError(f"No clicks for animal {animal_id}.")
+    prompts = [item for item in animals["prompts"]
+               if not (int(item["animal_id"]) == animal_id and item.get("source") == MANUAL_SEED)]
+    prompts.append({
+        "animal_id": animal_id,
+        "frame": frame,
+        "points_xy": [[float(x), float(y)] for x, y in points],
+        "source": MANUAL_SEED,
+    })
+    return {"prompts": prompts}
+
+
+def prompts_on_seeded_frame(prompts: dict[int, dict]) -> dict[int, dict]:
+    """Which frame-1 prompts to keep when the other animals already have mask seeds.
+
+    Old clicks are dropped so the previous segment's masks are what SAM follows.
+    A manual seed is a new click for an ID that has no mask, and it is kept.
+    """
+    return {animal_id: prompt for animal_id, prompt in prompts.items()
+            if prompt.get("source") == MANUAL_SEED}
+
+
+def prompt_points(prompt: dict) -> list:
+    """One click or several, all on the same animal. A box prompt has no points."""
+    if "points_xy" in prompt:
+        return [list(point) for point in prompt["points_xy"]]
+    if "point_xy" in prompt:
+        return [list(prompt["point_xy"])]
+    return []
+
+
+def prompt_known_box(prompt: dict) -> list[float]:
+    """A box for matching. Several clicks use the box around all of them."""
+    if "box_xyxy" in prompt:
+        return [float(value) for value in prompt["box_xyxy"]]
+    points = prompt_points(prompt)
+    xs = [point[0] for point in points]
+    ys = [point[1] for point in points]
+    return [min(xs), min(ys), max(xs), max(ys)]
 
 
 def box_centre(box: list[float]) -> tuple[float, float]:

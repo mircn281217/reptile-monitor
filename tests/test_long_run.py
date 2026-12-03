@@ -492,6 +492,23 @@ def test_inferred_overlap_does_not_count_as_lost_for_the_stop():
     assert "3 of 10" in reasons[0]
 
 
+def test_manual_seed_does_nothing_when_the_animal_is_already_in_the_mask(tmp_path):
+    from PIL import Image
+    import numpy as np
+    labels = np.zeros((6, 6), dtype=np.uint8)
+    labels[0, 0] = 1
+    labels[2, 2] = 3
+    path = tmp_path / "00120.png"
+    Image.fromarray(labels).save(path)
+    assert batch.ids_in_mask(path) == {1, 3}
+    assert batch.animal_already_seeded({1, 3}, 2) is False
+    labels[4, 4] = 2
+    Image.fromarray(labels).save(path)
+    seeded = batch.ids_in_mask(path)
+    assert seeded == {1, 2, 3}
+    assert batch.animal_already_seeded(seeded, 2) is True
+
+
 def test_drop_mode_tracks_are_not_skipped_as_reid(tmp_path):
     rows = [measured(frame, 1, 10, 10) for frame in range(1, 6)]
     item = lay_segment(tmp_path, 1, rows)

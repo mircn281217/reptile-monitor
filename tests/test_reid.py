@@ -3,9 +3,11 @@ import csv
 
 from metrics import read_tracks
 from reid import (
-    INFERRED_OVERLAP, LOST, MEASURED, REASSIGNED_FAR, carried_boxes, drop_foreign_spots,
-    far_distance_limit, far_swap_pairs, hold_suppressed, mark_reassigned_far, match_boxes,
-    match_held_boxes, simulate_drops, update_last_measured, write_last_measured,
+    INFERRED_OVERLAP, LOST, MANUAL_SEED, MEASURED, REASSIGNED_FAR, add_manual_seed_prompt,
+    carried_boxes, drop_foreign_spots, far_distance_limit, far_swap_pairs, hold_suppressed,
+    mark_reassigned_far, match_boxes, match_held_boxes, prompt_known_box, prompt_points,
+    prompts_on_seeded_frame,
+    simulate_drops, update_last_measured, write_last_measured,
 )
 
 
@@ -316,6 +318,35 @@ def test_jump_onto_an_older_segments_box_is_dropped(tmp_path):
     assert [item["frame"] for item in dropped] == [98]
     assert dropped[0]["animal_id"] == 3
     assert dropped[0]["other"] == 2
+
+
+def test_manual_seed_adds_one_animal_and_keeps_the_mask_seeds():
+    animals = {"prompts": [
+        {"animal_id": 1, "frame": 0, "point_xy": [0, 0], "source": "previous_segment"},
+        {"animal_id": 2, "frame": 0, "point_xy": [0, 0], "source": "previous_segment"},
+        {"animal_id": 3, "frame": 0, "point_xy": [0, 0], "source": "previous_segment"},
+        {"animal_id": 3, "frame": 1, "point_xy": [1331, 484], "source": "click"},
+    ]}
+    updated = add_manual_seed_prompt(animals, 2, 1, [(1510.0, 450.0), (1560.0, 470.0)])
+    by_id = {}
+    for prompt in updated["prompts"]:
+        by_id.setdefault(prompt["animal_id"], []).append(prompt)
+    assert set(by_id) == {1, 2, 3}
+    assert by_id[1] == [animals["prompts"][0]]
+    assert by_id[3] == animals["prompts"][2:]
+    manual = [prompt for prompt in by_id[2] if prompt["source"] == MANUAL_SEED]
+    assert len(manual) == 1
+    assert manual[0]["points_xy"] == [[1510.0, 450.0], [1560.0, 470.0]]
+    assert prompt_points(manual[0]) == [[1510.0, 450.0], [1560.0, 470.0]]
+    assert prompt_known_box(manual[0]) == [1510.0, 450.0, 1560.0, 470.0]
+    assert prompt_known_box({"point_xy": [10, 20]}) == [10.0, 20.0, 10.0, 20.0]
+    # The old frame-1 click is dropped. The new click is the only one SAM uses.
+    on_frame = {
+        1: {"animal_id": 1, "frame": 1, "point_xy": [10, 10], "source": "click"},
+        2: manual[0],
+        3: {"animal_id": 3, "frame": 1, "point_xy": [1331, 484], "source": "click"},
+    }
+    assert list(prompts_on_seeded_frame(on_frame)) == [2]
 
 
 def test_a_box_on_another_animals_spot_is_not_assigned():

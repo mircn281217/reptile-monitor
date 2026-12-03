@@ -56,7 +56,8 @@ from detect import ROOT, Detector, frame_number, list_frames, load_config
 from reid import (
     INFERRED_OVERLAP, MEASURED, REASSIGNED_FAR, carried_boxes, drop_foreign_spots,
     far_distance_limit, far_swap_pairs, hold_suppressed, mark_reassigned_far,
-    match_held_boxes, row_box, update_last_measured, write_last_measured,
+    match_held_boxes, prompt_known_box, prompt_points, prompts_on_seeded_frame, row_box,
+    update_last_measured, write_last_measured,
 )
 
 COLUMNS = ["frame", "t_seconds", "animal_id", "cx", "cy", "area", "x0", "y0", "x1", "y1", "visible",
@@ -365,11 +366,16 @@ class Run:
         first = first_frames(animals)
         ids = animal_ids(animals)
         prompts = {p["animal_id"]: p for p in animals["prompts"] if p["frame"] == s}
-        # LONG RUN: --seed-from. Drop prompts on the first frame so SAM 2 follows
-        # the previous segment's masks instead of the old click positions.
+        # LONG RUN: --seed-from. Drop old clicks on the first frame so SAM 2 follows
+        # the previous segment's masks. A manual seed click is for an ID with no
+        # mask, and it is the only frame-1 prompt that is kept.
         if self.seeded_from_previous and s == self.numbers[0] and prompts:
-            print("  starting from the previous segment's masks; frame 1 prompts are not used")
-            prompts = {}
+            kept = prompts_on_seeded_frame(prompts)
+            if set(kept) != set(prompts):
+                print("  starting from the previous segment's masks; frame 1 prompts are not used")
+            if kept:
+                print(f"  manual seed click kept for animal {sorted(kept)}")
+            prompts = kept
         for animal_id, prompt in prompts.items():
             if prompt.get("source") == REASSIGNED_FAR:
                 self.far_assigned.add(int(animal_id))
@@ -388,8 +394,9 @@ class Run:
                     if "box_xyxy" in prompt:
                         self.predictor.add_new_points_or_box(state, frame_idx=0, obj_id=animal_id, box=prompt["box_xyxy"])
                     else:
+                        points = prompt_points(prompt)
                         self.predictor.add_new_points_or_box(state, frame_idx=0, obj_id=animal_id,
-                                                             points=[prompt["point_xy"]], labels=[1])
+                                                             points=points, labels=[1] * len(points))
                     tracked.append(animal_id)
                 elif animal_id in seeds and seeds[animal_id].any():
                     self.predictor.add_new_mask(state, frame_idx=0, obj_id=animal_id, mask=seeds[animal_id])
@@ -504,7 +511,7 @@ class Run:
                 continue
             if animal_id in prompts:
                 prompt = prompts[animal_id]
-                known[animal_id] = prompt.get("box_xyxy") or prompt["point_xy"] * 2
+                known[animal_id] = prompt_known_box(prompt)
             elif animal_id in seeds and seeds[animal_id].any():
                 ys, xs = np.nonzero(seeds[animal_id])
                 known[animal_id] = [float(xs.min()), float(ys.min()), float(xs.max()), float(ys.max())]

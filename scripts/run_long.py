@@ -16,6 +16,7 @@ Usage:
     python scripts/run_long.py --only 1
     python scripts/run_long.py
     python scripts/run_long.py --force
+    python scripts/run_long.py --only 3 --manual-seed 2
 """
 
 from __future__ import annotations
@@ -34,7 +35,7 @@ import yaml
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "src"))
-from reid import simulate_drops  # noqa: E402
+from reid import MANUAL_SEED, simulate_drops  # noqa: E402
 
 # Same columns as src/track.py, plus two so a row can be traced to its segment.
 # metrics.py reads the original names and ignores the extra ones.
@@ -1067,6 +1068,52 @@ def combine(plan: list[dict], out_root: Path, zones: Path, fps: float) -> None:
 # ------------------------------------------------------------------- one segment
 
 
+def ids_in_mask(path: Path) -> set[int]:
+    """Animal IDs with at least one pixel in a saved mask."""
+    import numpy as np
+    from PIL import Image
+    labels = np.array(Image.open(path))
+    return {int(value) for value in np.unique(labels) if int(value)}
+
+
+def last_seed_mask(work: Path) -> Path:
+    tracks = work / "tracks.csv"
+    if not tracks.is_file():
+        raise SystemExit(f"--manual-seed needs tracks in {work}.")
+    last = max(int(row["frame"]) for row in read_csv(tracks))
+    path = work / "masks" / f"{last:05d}.png"
+    if not path.is_file():
+        raise SystemExit(f"--manual-seed needs the last mask {path}.")
+    return path
+
+
+def animal_already_seeded(seeded_ids: set[int], animal_id: int) -> bool:
+    """True when this animal already has pixels in the previous segment's mask."""
+    return animal_id in seeded_ids
+
+
+def print_animal_mask_report(tracks_path: Path, animal_id: int, overlay_dir: Path) -> None:
+    """Mask area on every frame, then how many frames fell in each status."""
+    rows = [row for row in read_csv(tracks_path) if int(row["animal_id"]) == animal_id]
+    counts = {"measured": 0, "inferred_overlap": 0, "reassigned_far": 0, "lost": 0}
+    print(f"animal {animal_id} mask area by frame:", flush=True)
+    for row in rows:
+        status = row["position_status"]
+        counts[status] = counts.get(status, 0) + 1
+        area = row["area"] if row["area"] not in ("", None) else 0
+        print(f"  frame {int(row['frame']):3d}  area {area}  {status}", flush=True)
+    print(
+        f"animal {animal_id}: measured {counts['measured']}, "
+        f"inferred_overlap {counts['inferred_overlap']}, "
+        f"reassigned_far {counts['reassigned_far']}, lost {counts['lost']}",
+        flush=True,
+    )
+    for frame in (1, 40, 80, 120):
+        path = overlay_dir / f"{frame:05d}.jpg"
+        if path.is_file():
+            print(f"overlay frame {frame}: {path}", flush=True)
+
+
 def prepare_animals(item: dict, plan: list[dict], out_root: Path) -> None:
     """Segment 1: the confirmed file. Later segments: the same IDs, no old clicks."""
     animals_path = item["work"] / "review" / "animals.json"
@@ -1092,8 +1139,22 @@ def prepare_animals(item: dict, plan: list[dict], out_root: Path) -> None:
 
 
 def run_segment(item: dict, plan: list[dict], base_cfg: dict, repo: Path, video: Path, fps: float,
-                zones: Path, out_root: Path, overlap_mode: str, first_bad: int | None = None) -> float:
+                zones: Path, out_root: Path, overlap_mode: str, first_bad: int | None = None,
+                manual_seed: int | None = None) -> float:
     """Run one segment. Returns seconds spent in track.py, or 0 if tracking was skipped."""
+    ask_for_click = False
+    if manual_seed is not None:
+        if item["index"] == 1:
+            raise SystemExit("--manual-seed is for a later segment. Segment 1 already asks you to confirm the animals.")
+        seeded = ids_in_mask(last_seed_mask(plan[item["index"] - 2]["work"]))
+        if animal_already_seeded(seeded, manual_seed):
+            print(f"{item['name']}: animal {manual_seed} is already in the seed mask. Not asking for a click.",
+                  flush=True)
+        else:
+            ask_for_click = True
+            print(f"{item['name']}: animal {manual_seed} has no mask in {plan[item['index'] - 2]['name']}. "
+                  "The other animals keep that mask. This click is the only new seed.",
+                  flush=True)
     if item["index"] > 1 and not segment_is_current(plan[item["index"] - 2], overlap_mode, first_bad):
         prev = plan[item["index"] - 2]
         if segment_matches_mode(prev, overlap_mode):
@@ -1112,12 +1173,14 @@ def run_segment(item: dict, plan: list[dict], base_cfg: dict, repo: Path, video:
         print(f"ffmpeg wrote {n} frames (estimate was {n_est})", flush=True)
     tracked_s = 0.0
     did_track = False
-    if segment_is_current(item, overlap_mode, first_bad):
+    if segment_is_current(item, overlap_mode, first_bad) and not ask_for_click:
         print(f"{item['name']}: finished tracks.csv already there, skipping track", flush=True)
         if item["index"] == 1:
             prepare_animals(item, plan, out_root)
     else:
-        if segment_is_finished(item) and segment_matches_mode(item, overlap_mode):
+        if ask_for_click:
+            print(f"{item['name']}: tracking again from your click for animal {manual_seed}.", flush=True)
+        elif segment_is_finished(item) and segment_matches_mode(item, overlap_mode):
             print(f"{item['name']}: an animal sat on another's last measured box, "
                   "so this segment will be tracked again", flush=True)
         elif segment_is_finished(item):
@@ -1134,6 +1197,19 @@ def run_segment(item: dict, plan: list[dict], base_cfg: dict, repo: Path, video:
                                            item["frames_dir"], item["work"], overlap_mode)
         prepare_animals(item, plan, out_root)
         animals_path = item["work"] / "review" / "animals.json"
+        if ask_for_click:
+            print(f"Click animal {manual_seed} on the first frame. "
+                  "Left-click the head and the shell. Right-click undoes. Close the window to save.",
+                  flush=True)
+            run_step([
+                sys.executable, "-u", "src/review.py", "--config", str(config_path),
+                "--work-dir", str(item["work"]), "click", "--animal", str(manual_seed),
+            ], repo)
+            saved = json.loads(animals_path.read_text())
+            clicks = [prompt for prompt in saved["prompts"]
+                      if int(prompt["animal_id"]) == manual_seed and prompt.get("source") == MANUAL_SEED]
+            if not clicks:
+                raise SystemExit(f"No click was saved for animal {manual_seed}.")
         if item["index"] == 1 and not animals_path.exists():
             run_step([sys.executable, "-u", "src/detect.py", "--config", str(config_path)], repo)
             print("Confirm the animals in the window, then close it. This is the only segment that asks.",
@@ -1171,6 +1247,9 @@ def run_segment(item: dict, plan: list[dict], base_cfg: dict, repo: Path, video:
         if not segment_is_finished(item):
             raise SystemExit(f"{item['name']} finished tracking but tracks.csv does not cover {n} frames.")
         write_run_settings(item["work"], overlap_mode)
+        if manual_seed is not None:
+            print_animal_mask_report(item["work"] / "tracks.csv", manual_seed,
+                                     item["work"] / "track_overlays")
     summary = item["work"] / "summary.json"
     if summary.exists():
         try:
@@ -1205,6 +1284,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                         help="Run just segment N (1 is the first 2 minutes). Do not start the others.")
     parser.add_argument("--force", action="store_true",
                         help="Continue after segment 1 even if an animal was lost on more than the allowed share of frames.")
+    parser.add_argument("--manual-seed", type=int, metavar="ID",
+                        help="On --only N, click animal ID on frame 1 if it has no mask seed. Other IDs keep their masks.")
     return parser.parse_args(argv)
 
 
@@ -1263,6 +1344,8 @@ def main(argv: list[str] | None = None) -> int:
         item["work"] = out_root / item["name"]
     if args.only is not None and not 1 <= args.only <= len(plan):
         raise SystemExit(f"--only {args.only} is outside 1..{len(plan)}")
+    if args.manual_seed is not None and args.only is None:
+        raise SystemExit("--manual-seed needs --only N, so the click is added to one segment and the others are not run.")
 
     print(format_plan(video, duration, segment_s, fps, plan, seconds_per_frame,
                       frames_root, out_root, overlap_mode), flush=True)
@@ -1307,7 +1390,8 @@ def main(argv: list[str] | None = None) -> int:
                   flush=True)
             if item["index"] > 1:
                 refuse_segment1_loss(plan, overlap_mode, lost_limit, args.force, first_bad)
-            tracked_s = run_segment(item, plan, cfg, repo, video, fps, zones, out_root, overlap_mode, first_bad)
+            tracked_s = run_segment(item, plan, cfg, repo, video, fps, zones, out_root, overlap_mode, first_bad,
+                                    args.manual_seed)
             if tracked_s > 0:
                 rate_frames += jpg_count(item["frames_dir"])
                 rate_seconds += tracked_s

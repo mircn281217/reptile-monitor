@@ -24,6 +24,7 @@ from animals_io import (
     animal_ids, load_animals, load_candidates, next_animal_id, review_paths,
     save_animals, save_candidates,
 )
+from reid import add_manual_seed_prompt
 from detect import ROOT, Detector, frame_number, list_frames, load_config
 
 BOX_COLOR = (80, 220, 120)
@@ -48,6 +49,12 @@ def parse_args() -> argparse.Namespace:
     first.add_argument("--no-gui", action="store_true", help="Use only --delete and --add, no window.")
     first.add_argument("--force", action="store_true",
                        help="Overwrite an existing animals.json. This renumbers animals; tracks must be re-run.")
+
+    click = sub.add_parser("click", help="Click one existing animal on the first frame.")
+    click.add_argument("--animal", type=int, required=True, help="Existing animal ID to seed.")
+    click.add_argument("--points", type=float, nargs=2, action="append", default=[], metavar=("X", "Y"),
+                       help="Click at pixel X Y. Repeat for the head and the shell. No window.")
+    click.add_argument("--no-gui", action="store_true", help="Use only --points, no window.")
 
     cand = sub.add_parser("candidates", help="Accept or reject re-detection candidates.")
     cand.add_argument("--accept", nargs="+", default=[], metavar="CANDIDATE_ID",
@@ -128,6 +135,68 @@ def gui_first_frame(image: Image.Image, boxes: list[dict]) -> tuple[set[int], li
     redraw()
     plt.show()
     return deleted, clicks
+
+
+def gui_clicks(image: Image.Image, animal_id: int) -> list[tuple[float, float]]:
+    """Same gestures as the frame-1 review: left-click adds, right-click undoes, close saves.
+
+    Every click belongs to this one animal. Closing does not create a new ID.
+    """
+    import matplotlib.pyplot as plt
+
+    clicks: list[tuple[float, float]] = []
+    fig, ax = plt.subplots(figsize=(14, 8))
+    fig.canvas.manager.set_window_title(f"Click animal {animal_id}")
+
+    def redraw() -> None:
+        ax.clear()
+        ax.imshow(draw_review(image, [], set(), clicks))
+        ax.set_title(f"Animal {animal_id}. Left-click the head and the shell. "
+                     "Right-click undoes the last point. Close the window to save.", fontsize=10)
+        ax.axis("off")
+        fig.canvas.draw_idle()
+
+    def on_click(event) -> None:
+        if event.inaxes is not ax or event.xdata is None:
+            return
+        if event.button == 3:
+            if clicks:
+                clicks.pop()
+        else:
+            clicks.append((round(float(event.xdata), 1), round(float(event.ydata), 1)))
+        redraw()
+
+    fig.canvas.mpl_connect("button_press_event", on_click)
+    redraw()
+    plt.show()
+    return clicks
+
+
+def run_click(args: argparse.Namespace, config: dict, paths: dict[str, Path]) -> None:
+    if not paths["animals"].exists():
+        raise SystemExit(f"No {paths['animals']}. The animal IDs have to exist before a manual seed.")
+    animals = load_animals(paths["animals"])
+    frame_path = list_frames(config["frames_dir"])[0]
+    frame = frame_number(frame_path)
+    image = Image.open(frame_path).convert("RGB")
+    if args.no_gui or args.points:
+        clicks = [tuple(point) for point in args.points]
+    else:
+        print(f"Click animal {args.animal} on {frame_path.name}. "
+              "Left-click the head and the shell. Right-click undoes. Close the window to save.",
+              flush=True)
+        clicks = gui_clicks(image, args.animal)
+    try:
+        animals = add_manual_seed_prompt(animals, args.animal, frame, clicks)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
+    save_animals(paths["animals"], animals)
+    marked = draw_review(image, [], set(), clicks)
+    paths["review_dir"].mkdir(parents=True, exist_ok=True)
+    marked.save(paths["review_dir"] / f"frame_{frame:05d}_animal_{args.animal}.jpg", quality=90)
+    print(f"saved {len(clicks)} clicks for animal {args.animal} on frame {frame}")
+    for x, y in clicks:
+        print(f"  ({x:.0f}, {y:.0f})")
 
 
 def run_first_frame(args: argparse.Namespace, config: dict, paths: dict[str, Path]) -> None:
@@ -266,6 +335,8 @@ def main() -> None:
     paths = review_paths(config, args.work_dir)
     if args.command == "first-frame":
         run_first_frame(args, config, paths)
+    elif args.command == "click":
+        run_click(args, config, paths)
     else:
         run_candidates(args, config, paths)
 
