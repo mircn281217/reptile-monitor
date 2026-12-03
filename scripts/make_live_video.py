@@ -86,6 +86,9 @@ def main():
                          "Held frames inside a period are drawn as CONFIRMED. Never counted as measured.")
     ap.add_argument("--out", default="out/progress/15_live_tracker_30s.mp4")
     ap.add_argument("--zones", default="data/zones.json")
+    ap.add_argument("--full-labels", action="store_true",
+                    help="write the full words on held / human-confirmed boxes (default: just 'ID n'; "
+                         "the dashed outline, the panel chip and the legend still say it is not measured)")
     ap.add_argument("--theme", choices=["light", "dark"], default="light", help="colour of the side panel and timeline")
     args = ap.parse_args()
     global BG, PANEL, INK, MUTED, LINE, CARD, CELL, NOTSEEN
@@ -279,6 +282,8 @@ def main():
                 label = f"ID {a}  " + {"matched_far": "matched far (not counted)", "inferred": "inferred (not counted)",
                                        "held": "held, assumed still (not counted)",
                                        "confirmed": "human-confirmed still (not measured)"}[c]
+                if c in ("held", "confirmed") and not args.full_labels:
+                    label = f"ID {a}"
             else:
                 col = ID_COLOR[a]
                 d.rectangle([x0, y0, x1, y1], outline=col, width=4)
