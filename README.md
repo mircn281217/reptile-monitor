@@ -18,6 +18,7 @@ Built by [Zoë Yu](https://github.com/mircn281217), University of Michigan (Biol
 | Time in each zone, number of visits | Measured |
 | Distance and speed | Measured, in pixels (no cm calibration yet) |
 | Heat maps of space use | Measured |
+| Snakes: body-occupancy map and height use | Early test, not validated |
 | Alerts: long rest, out of view, close contact | Simple rules on the measurements (demo) |
 | Mating, biting, fighting | **Not detected** |
 
@@ -73,6 +74,18 @@ The tool had no position on about half of the random frames, so it undercounts w
 | Clip 2 (untouched baseline) | 70% (kappa 0.53) | 59% (kappa 0.30) |
 
 Clip 2 is the honest number: nothing was tuned on it. It also exposed a bug where overlapping animals merge IDs. The fix, a held "inferred" box that is never counted as measured, is what the long run uses. Full tables and per-animal results are in [`docs/TECHNICAL_NOTES.md`](docs/TECHNICAL_NOTES.md).
+
+## Snakes (early test)
+
+I ran three handheld 30-second snake clips through the same pipeline (find, follow, measure, plot) with no training. Snakes are long, so the center of the mask is misleading. For snakes the tool draws a **body-occupancy map** (how much of the time each pixel was covered by the body) and a **height plot** (how high the body sits above the floor line, in pixels).
+
+![Snake 1: body occupancy, height use and height over time](docs/assets/snake_1_space_use.jpg)
+![Snake 3: mostly hidden behind a log and leaves](docs/assets/snake_3_space_use.jpg)
+
+What I learned:
+- **Camera shake looks like walking.** Without correction, the tool called snake 1 "walking" for 21 of 29 s, but the camera was handheld. After correcting for the measured picture shift, the snake is still. This is why the tool has a camera-drift check.
+- **Hidden animals are a problem.** In snake 3, most of the body is behind a log and leaves, so the mask follows only the visible patch. The tool measures that part, not the whole animal.
+- **Not validated.** There is no hand-coded key for the snakes, no climbing state, and heights are in pixels, not centimeters. These clips show the idea works on a second kind of animal, not that the numbers are right. The first real snake test needs a fixed camera.
 
 ## Limits
 
