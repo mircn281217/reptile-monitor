@@ -68,6 +68,24 @@ def mmss(sec):
     return f"{sec // 60:02d}:{sec % 60:02d}"
 
 
+def classify_row(track, state, held=False, confirmed=False):
+    """One animal at one frame. Held and human-confirmed are never measured.
+
+    Shared with scripts/make_recruiting_video.py so both videos use the same classes.
+    """
+    if held:
+        return "confirmed" if confirmed else "held"
+    if track is None:
+        return "not_visible"
+    ps = track["position_status"]
+    if ps == "reassigned_far":
+        return "matched_far"
+    if ps == "inferred_overlap":
+        return "inferred"
+    s = (state or {}).get("state", "not_visible")
+    return s if s in ("walking", "stationary") else "not_visible"
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--long-dir", default="out/long")
@@ -147,19 +165,9 @@ def main():
             t0_ = tracks.get((f, a))
             if t0_ is None or t0_["position_status"] in ("lost",) or not t0_["x0"]:
                 c_ = confirmed.get(a)
-                if c_ and c_["from_s"] <= f - 1 <= c_["to_s"]:
-                    return "confirmed"
-                return "held"
-        t = tracks.get((f, a))
-        if t is None:
-            return "not_visible"
-        ps = t["position_status"]
-        if ps == "reassigned_far":
-            return "matched_far"
-        if ps == "inferred_overlap":
-            return "inferred"
-        s = states.get((f, a), {}).get("state", "not_visible")
-        return s if s in ("walking", "stationary") else "not_visible"
+                inside = bool(c_ and c_["from_s"] <= f - 1 <= c_["to_s"])
+                return classify_row(t0_, states.get((f, a)), held=True, confirmed=inside)
+        return classify_row(tracks.get((f, a)), states.get((f, a)))
 
     # precompute classes and running totals
     run = {a: {"walking": 0, "stationary": 0, "dist": 0.0, "prev": None, "confirmed": 0} for a in ids}
