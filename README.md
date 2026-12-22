@@ -79,6 +79,8 @@ Clip 2 is the honest number: nothing was tuned on it. It also exposed a bug wher
 
 I ran three handheld 30-second snake clips through the same pipeline (find, follow, measure, plot) with no training. Snakes are long, so the center of the mask is misleading. For snakes the tool draws a **body-occupancy map** (how much of the time each pixel was covered by the body) and a **height plot** (how high the body sits above the floor line, in pixels).
 
+![SAM 2 outlining and following a snake](docs/assets/snake_demo.gif)
+
 ![Snake 1: body occupancy, height use and height over time](docs/assets/snake_1_space_use.jpg)
 ![Snake 3: mostly hidden behind a log and leaves](docs/assets/snake_3_space_use.jpg)
 
