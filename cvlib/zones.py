@@ -48,13 +48,7 @@ INFERRED = " (inferred)"
 def label_frames(
     points: np.ndarray, zones: dict[str, Shape], fps: float, max_hidden_s: float = 60.0
 ) -> list[str]:
-    """One zone label per frame, keeping measured and inferred labels apart.
 
-    points: array of shape (N, 2) with (x, y) per frame. A NaN row means the animal was not visible.
-    Visible frame: name of the first zone containing the point, or "outside".
-    Hidden frame: if seen earlier and hidden no longer than max_hidden_s, the last measured label
-    plus " (inferred)"; otherwise "hidden".
-    """
     labels = []
     last_label = None
     last_seen = None
