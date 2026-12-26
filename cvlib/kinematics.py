@@ -25,18 +25,7 @@ def speeds(centroids: np.ndarray, fps: float, smooth: int = 1) -> np.ndarray:
 def classify_states(
     speed: np.ndarray, walk_thresh: float, still_thresh: float, min_run: int = 1
 ) -> list[str]:
-    """Label each speed sample "walking", "stationary" or "not_visible".
-
-    Rules:
-    - NaN speed -> "not_visible".
-    - speed >= walk_thresh -> "walking".
-    - speed < still_thresh -> "stationary".
-    - in between: keep the previous state (start as "stationary"). This stops the label flickering
-      when the speed hovers near one threshold.
-    - min_run: after labelling, any run of the same state that is shorter than min_run samples is
-      replaced by the state just before it. A short run at the very start has nothing before it, so
-      leave it. Do not change "not_visible" runs.
-    """
+    
     # pass 1: label every sample
     states = []
     current = "stationary"
